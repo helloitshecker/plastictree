@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#000000" />
+    <title>Plastic Tree</title>
+    <link rel="manifest" href="app.webmanifest" />
+    <link rel="icon" href="icon.svg" />
+    <link rel="apple-touch-icon" href="icon-192.png" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <nav aria-label="Main"></nav>
+    <main>
+      <header>
+        <div id="heading"></div>
+        <div id="tools"></div>
+      </header>
+      <div id="filters"></div>
+      <div id="content"></div>
+    </main>
+    <footer></footer>
+    <dialog id="now-playing" aria-label="Now playing"></dialog>
+    <dialog id="sheet"></dialog>
+    <dialog id="login">
+      <form method="dialog">
+        <h2>Connect to Plastic Tree</h2>
+        <input
+          type="password"
+          required
+          placeholder="Server token"
+          aria-label="Server token"
+          autocomplete="current-password"
+        />
+        <button class="primary">Connect</button>
+      </form>
+    </dialog>
+    <div id="connection" role="status">Connecting…</div>
+    <div id="toast" role="status" popover="manual"></div>
+  </body>
+</html>

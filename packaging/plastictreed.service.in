@@ -1,0 +1,12 @@
+[Unit]
+Description=Plastic Tree music player
+After=pipewire.service pulseaudio.service
+
+[Service]
+ExecStart="@CMAKE_INSTALL_PREFIX@/bin/plastictreed"
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

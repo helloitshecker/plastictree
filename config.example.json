@@ -1,0 +1,22 @@
+{
+  "bind": "127.0.0.1",
+  "port": 6967,
+  "token": "",
+  "maxClients": 64,
+  "desktop": true,
+  "autoplay": false,
+  "remember": true,
+  "volume": 0.7,
+  "device": "",
+  "rate": 1.0,
+  "crossfade": 0,
+  "normalization": "off",
+  "repeat": "off",
+  "shuffle": false,
+  "progressMs": 400,
+  "rescanSeconds": 300,
+  "coverSize": 800,
+  "ffmpeg": "ffmpeg",
+  "ffprobe": "ffprobe",
+  "extensions": ["mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "wma", "aiff", "alac", "ape", "wv", "mka", "webm", "m4b"]
+}
