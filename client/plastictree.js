@@ -7,18 +7,55 @@ export class PlasticTree extends EventTarget {
   #closed = false;
   #retry;
   #failures = 0;
+  #heartbeat;
+  #deadline;
+  #lastActivity = 0;
   #wake = () => {
-    if (this.#closed || document.hidden || !navigator.onLine) return;
-    if (this.#socket.readyState === WebSocket.CLOSED) {
-      clearTimeout(this.#retry);
+    if (this.#closed || document.hidden) return;
+    if (!this.#socket || this.#socket.readyState >= WebSocket.CLOSING) {
+      if (this.#socket) this.#lost(this.#socket);
       this.#connect();
     } else if (this.ready) {
-      // Mobile browsers can restore a tab with a half-open socket.
-      const socket = this.#socket;
-      const timer = setTimeout(() => socket.close(), 5000);
-      this.request('state').catch(() => {}).finally(() => clearTimeout(timer));
+      // Android can thaw timers before delivering queued socket messages.
+      // Give the connection a fresh probe rather than expiring an old one.
+      this.#probe();
     }
   };
+
+  #probe() {
+    const ws = this.#socket;
+    if (!this.ready || this.#closed) return;
+    this.#lastActivity = Date.now();
+    clearTimeout(this.#deadline);
+    this.#deadline = setTimeout(() => {
+      // A half-open connection can remain CLOSING indefinitely. Retire it
+      // immediately and ignore late callbacks from this generation.
+      this.#lost(ws);
+    }, document.hidden ? 15000 : 4000);
+    this.request('state').catch(() => {});
+  }
+
+  #lost(ws) {
+    if (ws !== this.#socket) return;
+    this.#socket = null;
+    clearTimeout(this.#deadline);
+    clearInterval(this.#heartbeat);
+    ws.onmessage = ws.onclose = null;
+    if (ws.readyState < WebSocket.CLOSING) ws.close();
+    this.ready = false;
+    if (this.#authenticating) this.#token = '';
+    this.#authenticating = false;
+    for (const {timeout, reject} of this.#pending.values()) {
+      clearTimeout(timeout);
+      reject(new Error('Disconnected'));
+    }
+    this.#pending.clear();
+    if (!this.#closed) {
+      this.#emit('disconnect');
+      this.#retry = setTimeout(() => this.#connect(), Math.min(15000, 750 * 2 ** this.#failures++));
+    }
+  }
+
   #authenticating = false;
   #local;
   ready = false;
@@ -28,6 +65,8 @@ export class PlasticTree extends EventTarget {
     super();
     this.#token = token;
     window.addEventListener('online', this.#wake);
+    window.addEventListener('pageshow', this.#wake);
+    document.addEventListener('resume', this.#wake);
     document.addEventListener('visibilitychange', this.#wake);
     this.#connect();
   }
@@ -50,14 +89,18 @@ export class PlasticTree extends EventTarget {
   }
 
   #connect() {
+    if (this.#closed || this.#socket) return;
+    clearTimeout(this.#retry);
     const url = new URL('/ws', location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = this.#socket = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
-    const handshake = setTimeout(() => ws.close(), 10000);
-    ws.onopen = () => clearTimeout(handshake);
+    // Include the opening server response in the handshake deadline.
+    this.#deadline = setTimeout(() => this.#lost(ws), 12000);
     ws.onmessage = ({data}) => {
-      if (this.#closed) return;
+      if (this.#closed || ws !== this.#socket) return;
+      clearTimeout(this.#deadline);
+      this.#lastActivity = Date.now();
       if (data instanceof ArrayBuffer) {
         this.#emit('pcm', data);
         return;
@@ -83,29 +126,29 @@ export class PlasticTree extends EventTarget {
       if (!this.ready && event.type === 'state') {
         this.#failures = 0;
         this.ready = true;
+        this.#heartbeat = setInterval(() => {
+          if (Date.now() - this.#lastActivity >= 20000) this.#probe();
+        }, 20000);
         this.#emit('ready', this.snapshots);
       }
       this.#emit(event.type, event);
     };
-    ws.onclose = () => {
-      clearTimeout(handshake);
-      if (ws !== this.#socket) return;
-      this.ready = false;
-      if (this.#authenticating) this.#token = '';
-      this.#authenticating = false;
-      for (const {timeout, reject} of this.#pending.values()) {
-        clearTimeout(timeout);
-        reject(new Error('Disconnected'));
-      }
-      this.#pending.clear();
-      if (!this.#local) this.#emit('disconnect');
-      if (!this.#closed) this.#retry = setTimeout(() => this.#connect(), Math.min(15000, 750 * 2 ** this.#failures++));
-    };
+    ws.onclose = () => this.#lost(ws);
   }
 
   login(token) {
     this.#token = token;
+    if (this.#socket?.readyState !== WebSocket.OPEN) {
+      this.#wake();
+      return;
+    }
     this.#authenticating = true;
+    const ws = this.#socket;
+    clearTimeout(this.#deadline);
+    this.#deadline = setTimeout(() => {
+      this.#authenticating = false;
+      this.#lost(ws);
+    }, 12000);
     this.#socket.send(JSON.stringify({cmd: 'auth', value: token}));
   }
 
@@ -126,9 +169,11 @@ export class PlasticTree extends EventTarget {
 
   close() {
     window.removeEventListener('online', this.#wake);
+    window.removeEventListener('pageshow', this.#wake);
+    document.removeEventListener('resume', this.#wake);
     document.removeEventListener('visibilitychange', this.#wake);
     this.#closed = true;
     clearTimeout(this.#retry);
-    this.#socket.close();
+    if (this.#socket) this.#lost(this.#socket);
   }
 }

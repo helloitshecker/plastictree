@@ -63,10 +63,15 @@ export class BrowserAudio {
         const element = this.#element = new Audio();
         element.preload = 'auto';
         element.playsInline = true;
-        this.#fileGain = this.#context.createGain();
-        this.#fileGain.gain.value = 0;
-        this.#fileGain.connect(this.#master);
-        this.#context.createMediaElementSource(element).connect(this.#fileGain);
+        // On Android keep full tracks on the native media pipeline. Routing
+        // this element through Web Audio would silence it if the context
+        // suspends while the phone is locked. PCM and segments still use it.
+        if (!/Android/i.test(navigator.userAgent)) {
+          this.#fileGain = this.#context.createGain();
+          this.#fileGain.gain.value = 0;
+          this.#fileGain.connect(this.#master);
+          this.#context.createMediaElementSource(element).connect(this.#fileGain);
+        }
         const silence = Uint8Array.from(atob('UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA=='), c => c.charCodeAt(0));
         const url = URL.createObjectURL(new Blob([silence], {type:'audio/wav'}));
         element.src = url;
@@ -179,6 +184,19 @@ export class BrowserAudio {
     if (this.#file === file) this.#status('Storage unavailable');
   }
 
+  #volume(value) {
+    if (this.#fileGain) this.#fileGain.gain.value = value;
+    else {
+      this.#element.muted = !!this.#state.muted;
+      this.#element.volume = Math.max(0, Math.min(1, value));
+    }
+  }
+
+  // Browser lifecycle wakeups must not seek to a stale server snapshot.
+  resumeContext() {
+    if (this.#context && !this.enabled) this.#context.resume().catch(() => {});
+  }
+
   #sync() {
     const file = this.#file;
     const element = this.#element;
@@ -195,7 +213,7 @@ export class BrowserAudio {
     }
     element.playbackRate = state.rate;
     element.preservesPitch = state.pitchCompensation ?? true;
-    if (file.active) this.#fileGain.gain.value = state.effectiveVolume;
+    if (file.active || !this.#fileGain) this.#volume(state.effectiveVolume);
     if (!state.playing) {
       element.pause();
       this.#status(file.saved ? 'Saved offline' : 'Local');
@@ -210,7 +228,7 @@ export class BrowserAudio {
       this.#clearPCM();
       this.#resync = false;
       file.active = true;
-      this.#fileGain.gain.value = this.#state.effectiveVolume;
+      this.#volume(this.#state.effectiveVolume);
       if (!this.#state.offline) this.#send('buffered', file.id);
       this.#status(file.saved ? 'Saved offline' : 'Local');
     }).catch(error => {
@@ -238,7 +256,7 @@ export class BrowserAudio {
     this.#file = undefined;
     old.prepared?.();
     old.controller?.abort();
-    this.#fileGain.gain.value = 0;
+    this.#volume(0);
     this.#element.oncanplay = this.#element.onerror = this.#element.onended = null;
     this.#element.pause();
     this.#element.removeAttribute('src');

@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <roapi.h>
 #include <SystemMediaTransportControlsInterop.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.h>

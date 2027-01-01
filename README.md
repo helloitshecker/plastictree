@@ -99,7 +99,7 @@ During a connection loss, a fully loaded song can keep playing. The app retries 
 
 ## Discord and Last.fm
 
-Open **Settings → Discord & Last.fm**. Both integrations are optional and follow the server's playback, including when you listen in a browser.
+Open **Settings → Accounts**. Both integrations are optional and follow the server's playback, including when you listen in a browser.
 
 **Discord:** Create an application in the [Discord developer portal](https://discord.com/developers/applications). Its name appears on your profile. Copy the **Application ID** from General Information, paste it into Plastic Tree and select **Enable Discord**. Run the Discord desktop app on the same computer as `plastictreed` and enable activity sharing. No bot or Discord token is needed.
 

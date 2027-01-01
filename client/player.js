@@ -2,7 +2,7 @@ import {BrowserAudio} from './audio.js';
 import {downloads} from './downloads.js';
 import {setupOffline, reconnect} from './offline.js';
 import {motionArtwork} from './artwork.js';
-import {integrations} from './integrations.js';
+import {openSettings} from './settings.js';
 import {mediaControls, playerGestures} from './mobile.js';
 import {onlineLyrics, localLyrics, renderLyrics, wordTimed} from './lyrics.js';
 import {
@@ -10,7 +10,6 @@ import {
   el,
   row,
   field,
-  choice,
   button,
   action,
   icon,
@@ -61,6 +60,9 @@ export function setupPlayer({navigate, menu, favorite}) {
     }
   );
   setupOffline(audio);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && output.here) audio.resumeContext();
+  });
   on('pcm', (data) => audio.enqueue(data));
   on('flush', () => audio.flush());
   let deviceName = /Android|iPhone|iPad|Macintosh|Windows|Linux/.exec(navigator.userAgent)?.[0] || 'Browser';
@@ -118,7 +120,8 @@ export function setupPlayer({navigate, menu, favorite}) {
     showOutput();
     if (previous.pending && !output.pending && !output.devices?.some(d => d.id === previous.pending && d.active)
         && previous.target === output.target && !output.offline) notify('Transfer cancelled. Check the receiving device.');
-    if (picker?.isConnected && $('#sheet').open) outputs();
+    if (picker?.isConnected && picker.closest('dialog')?.open)
+      outputs(picker.classList.contains('device-list') ? picker : undefined);
   }
   const outputName = () => output.offline ? 'Offline' : output.here ? 'This device'
     : output.devices?.find(d => d.active)?.name || (output.target === 'browser' ? 'Other browser' : 'Server');
@@ -132,18 +135,18 @@ export function setupPlayer({navigate, menu, favorite}) {
     expandedLabel.title = name;
     compactLabel.textContent = outputName() + ' · ';
   }
-  function outputs() {
+  function outputs(container) {
     if (player.offline) {
       panel('Play on', el('small', '', 'Playing saved music on this device.'),
         button('Reconnect to server', 'refresh', reconnect));
       return;
     }
     const devices = [...(output.devices || [])].sort((a,b) => Number(b.here) - Number(a.here));
-    picker = panel('Play on',
+    const controls = [
       el('small', '', 'Current output · ' + outputName()),
       button('Server', output.target === 'server' ? 'check' : 'speaker', async () => {
         await call('output', 'server');
-        close();
+        if (!container) close();
       }),
       ...devices.map(d => {
         const locked = !d.here && !d.enabled;
@@ -156,7 +159,7 @@ export function setupPlayer({navigate, menu, favorite}) {
             await identify();
           }
           await call('handoff', d.id);
-          close();
+          if (!container) close();
         }, d.active ? 'selected' : '');
         item.disabled = locked;
         return item;
@@ -168,12 +171,16 @@ export function setupPlayer({navigate, menu, favorite}) {
         try { localStorage.setItem('device-name', name); } catch {}
         await identify();
       }),
-      button('Offline library', 'library_music', () => {
+    ];
+    if (container) {
+      picker = container;
+      picker.replaceChildren(...controls);
+    } else {
+      picker = panel('Play on', ...controls, button('Offline library', 'library_music', () => {
         close();
-        nowPlaying.close();
-        navigate('Library', 'Offline');
-      })
-    );
+        openLibrary();
+      }));
+    }
   }
   const expandedLabel = el('span', 'output-name');
   const compactLabel = el('span', 'compact-output');
@@ -582,96 +589,20 @@ export function setupPlayer({navigate, menu, favorite}) {
   footer.hidden = true;
   mediaControls(audio, current);
 
-  async function preferences() {
-    const body = panel('Settings', 'Loading…');
-    const offlineLibrary = button('Offline library', 'library_music', () => {
-      close();
-      nowPlaying.close();
-      navigate('Library', 'Offline');
-    });
-    const autoSave = row(el('span', '', 'Save streamed songs'),
-      choice('Save streamed songs', {true: 'On', false: 'Off'}, downloads.enabled, value => {
-        downloads.enabled = value === 'true';
-        if (downloads.enabled) navigator.storage?.persist?.().catch(() => {});
-      }));
-    if (player.offline) {
-      const level = field('Volume', state().volume * 100, 'range');
-      level.oninput = () => run(call, 'volume', level.valueAsNumber / 100);
-      body.replaceChildren(el('h3', '', 'Offline playback'), row('Volume', level),
-        row('Speed', choice('Speed', {'0.75': '0.75×', 1: '1×', '1.25': '1.25×', '1.5': '1.5×', 2: '2×'},
-          state().rate, value => call('rate', Number(value)))),
-        offlineLibrary, button('Reconnect to server', 'refresh', reconnect));
-      return;
-    }
-    const [{names}, caps, stats] = await Promise.all(
-      ['devices', 'capabilities', 'stats'].map((cmd) => call(cmd))
-    );
-    if (!body.isConnected) return;
-    const s = state();
-    const setting = (name, key, options, parse = String) =>
-      row(
-        el('span', '', name),
-        choice(name, options, s[key], (v) => call(key === 'muted' ? 'mute' : key, parse(v)))
-      );
-    const toggle = (name, key) => setting(name, key, {true: 'On', false: 'Off'}, (v) => v === 'true');
-    const range = (name, key, min, max, step, format) => {
-      const input = field(name, 0, 'range');
-      Object.assign(input, {min, max, step, value: s[key]});
-      const label = el('span', '', format(s[key]));
-      input.oninput = () => {
-        label.textContent = format(input.value);
-        paint(input);
-      };
-      input.onchange = () => run(call, key, input.valueAsNumber);
-      paint(input);
-      return row(el('span', '', name), input, label);
-    };
-    body.replaceChildren(
-      button('Play on · ' + outputName(), 'devices', outputs),
-      offlineLibrary,
-      autoSave,
-      button('Discord & Last.fm', 'person', () => integrations(preferences)),
-      motion.setting(),
-      setting('Server device', 'device', {
-        '': 'System default',
-        ...Object.fromEntries(names.map((n) => [n, n]))
-      }),
-      range('Volume', 'volume', 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`),
-      toggle('Mute', 'muted'),
-      range('Speed', 'rate', 0.5, 2, 0.05, (v) => `${v}×`),
-      range('Crossfade', 'crossfade', 0, 12000, 250, (v) => `${v / 1000}s`),
-      setting('ReplayGain', 'normalization', {off: 'Off', track: 'Track', album: 'Album'}),
-      toggle('Stop after queue', 'stopAfterQueue')
-    );
-    if (caps.pitchCompensation) body.append(toggle('Preserve pitch', 'pitchCompensation'));
-    if (s.audioTracks > 1)
-      body.append(
-        setting(
-          'Audio stream',
-          'audioTrack',
-          Object.fromEntries(Array.from({length: s.audioTracks}, (_, i) => [i, `Stream ${i + 1}`])),
-          Number
-        )
-      );
-    if (s.id) body.append(button('Playback tools', 'timer', tools));
-    body.append(
-      el('h3', '', 'Library'),
-      el(
-        'small',
-        '',
-        `${stats.tracks} songs · ${stats.favorites} favorites · ${stats.plays} plays · ${Math.round(stats.listenedMs / 60000)} min listened`
-      ),
-      button('Rescan library', 'refresh', async () => {
-        await call('rescan');
-        notify('Scanning library…');
-      })
-    );
+  function preferences() {
+    openSettings({motion, outputs, tools, library: openLibrary});
   }
-  async function tools() {
+  function openLibrary() {
+    nowPlaying.close();
+    navigate('Library', 'Offline');
+  }
+  async function tools(container) {
     const s = state();
-    const body = panel('Playback tools');
+    const body = container || panel('Playback tools');
+    if (container) body.replaceChildren();
     const finish = async (cmd, value) => {
       await call(cmd, value);
+      if (container) return tools(container);
       close();
     };
     const start = field('Start seconds', Math.max(0, s.loopStart) / 1000, 'number');
@@ -711,7 +642,7 @@ export function setupPlayer({navigate, menu, favorite}) {
     const save = async (edit) => {
       const {bookmarks = []} = await call('profile', s.id);
       await call('bookmarks', {id: s.id, value: edit(bookmarks)});
-      await tools();
+      await tools(container);
     };
     const name = field('Bookmark name');
     name.maxLength = 128;

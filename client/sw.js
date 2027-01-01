@@ -1,10 +1,10 @@
-const cacheName = 'plastictree-shell-v21';
+const cacheName = 'plastictree-shell-v23';
 const shell = [
   '/', '/index.html', '/app.js', '/audio.js', '/ahead.js', '/style.css', '/app.webmanifest',
   '/icon.svg', '/icon-192.png', '/icon-512.png', '/jokes.json',
   '/plastictree.js', '/ui.js', '/player.js', '/mobile.js', '/GoogleSansFlex.ttf',
   '/icons/material.svg', '/icons/night.svg', '/lyrics.js', '/artwork.js',
-  '/theme.js', '/theme-worker.js', '/material-color.js', '/integrations.js',
+  '/theme.js', '/theme-worker.js', '/material-color.js', '/integrations.js', '/settings.js',
   '/downloads.js', '/offline.js'
 ];
 

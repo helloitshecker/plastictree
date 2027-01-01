@@ -1,4 +1,4 @@
-import {action, button, call, el, field, panel, row} from './ui.js';
+import {action, button, call, el, field, row} from './ui.js';
 
 function link(label, url) {
   const anchor = el('a', '', label);
@@ -8,9 +8,9 @@ function link(label, url) {
   return anchor;
 }
 
-export async function integrations(back) {
-  const body = panel('Discord & Last.fm', 'Loading…');
-  body.classList.add('integrations');
+export async function integrations(body) {
+  body.textContent = 'Loading…';
+  body.classList.add('panel', 'integrations');
   const connected = () => body.isConnected && body.closest('dialog').open;
   const note = text => el('small', '', text);
   const refresh = async () => show(await call('integrations'));
@@ -34,8 +34,7 @@ export async function integrations(back) {
     id.inputMode = 'numeric';
     id.maxLength = 20;
     body.replaceChildren(
-      row(button('Settings', 'arrow_back', back), action('Refresh status', 'refresh', refresh)),
-      note('These settings apply to everyone using this music server.'),
+      row(note('Shared by everyone using this server.'), action('Refresh status', 'refresh', refresh)),
       el('h3', '', 'Discord Rich Presence'),
       note(data.discordStatus)
     );

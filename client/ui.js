@@ -132,7 +132,7 @@ export function choice(label, values, selected, change) {
       menu.style.top = `${up ? rect.top - menu.offsetHeight - 6 : rect.bottom + 6}px`;
       menu.style.left = `${Math.max(8, Math.min(rect.right, innerWidth - 8) - menu.offsetWidth)}px`;
     }
-    const parent = trigger.closest('dialog, main');
+    const parent = trigger.closest('.settings-scroll, dialog, main');
     const cleanup = new AbortController();
     const {signal} = cleanup;
     menu.addEventListener('beforetoggle', event => {

@@ -100,7 +100,7 @@ Swipe up on the mini-player to open Now Playing, down on the cover to close it, 
 
 The app uses Google's Material Color Utilities to pick a dark palette from the cover locally. Tracks without a usable cover color get a consistent accent based on their ID. The installed app disables zoom; regular browser tabs retain it.
 
-**Settings → Animated artwork** defaults to **Auto**, which respects reduced motion and data saver. During playback the server can send the song title, artist, album and duration to `artwork.boidu.dev` and fetch the matching video from Apple's CDN. The browser can also fetch it directly. Tap the play icon on the cover if autoplay is blocked. Choose **Off** to keep artwork local.
+**Settings → Playback → Animated artwork** defaults to **Auto**, which respects reduced motion and data saver. During playback the server can send the song title, artist, album and duration to `artwork.boidu.dev` and fetch the matching video from Apple's CDN. The browser can also fetch it directly. Tap the play icon on the cover if autoplay is blocked. Choose **Off** to keep artwork local.
 
 Open **Play on** to see the active output and switch to the server or any connected browser. Tap the receiving device once to enable sound. Use **Rename this device** to give it a recognizable name. The track, position, volume and queue stay shared. If the listener disconnects, the daemon pauses to avoid starting unattended speakers. A fully loaded song can continue locally and the browser automatically tries to rejoin at its current position unless another device took over.
 
@@ -116,7 +116,7 @@ Open **Library → Artists**, tap the artist in the expanded player, or choose *
 
 ## Discord and Last.fm
 
-Set up either service in **Settings → Discord & Last.fm**. All controllers share the same settings and Last.fm account. Anyone with controller access can change them. Keep `integrations.json` and the `lastfm/` folder in the server's data directory private.
+Set up either service in **Settings → Accounts**. All controllers share the same settings and Last.fm account. Anyone with controller access can change them. Keep `integrations.json` and the `lastfm/` folder in the server's data directory private.
 
 **Discord** uses local IPC. The desktop client must run under the same user as `plastictreed`. The player tries the standard Discord sockets, including the Linux Flatpak and Snap directories, and reconnects if Discord starts later. Use **Refresh status** to check the connection. If it says Connected but nothing appears on your profile, check Discord's activity privacy settings. Pausing or stopping playback clears the activity.
 
