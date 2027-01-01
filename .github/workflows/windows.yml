@@ -1,5 +1,12 @@
 name: windows
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -60,3 +67,14 @@ jobs:
         with:
           name: plastictree-windows-x64
           path: dist
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = "plastictree-$env:GITHUB_REF_NAME-windows-x64.zip"
+          Compress-Archive -Path dist/* -DestinationPath $zip
+          gh release create $env:GITHUB_REF_NAME $zip --title $env:GITHUB_REF_NAME --generate-notes --verify-tag
+          if ($LASTEXITCODE) { exit 1 }
