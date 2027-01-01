@@ -354,6 +354,17 @@ h1,
 .toolbar > small {
   margin-right: auto;
 }
+.offline-note {
+  margin: 14px 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+.offline nav button:is(:first-of-type, :last-of-type) {
+  display: none;
+}
+.offline .destination {
+  color: var(--primary);
+}
 .toolbar .row {
   gap: 3px;
 }
@@ -761,9 +772,10 @@ dialog[open]:has(.expanded) {
   grid-template-rows: auto minmax(0, 1fr);
   animation: none;
 }
+.expanded > .cover.swiped { animation: none; }
 #now-playing.dragging::backdrop {
   opacity: var(--dim, 0);
-  transition: opacity .15s;
+  backdrop-filter: none;
 }
 .installed, .installed body, .installed dialog {
   touch-action: pan-x pan-y;
@@ -775,13 +787,10 @@ dialog[open]:has(.expanded) {
   font-size: max(16px, 1em);
 }
 dialog:has(.expanded) > .row {
+  justify-content: flex-end;
   margin-bottom: 10px;
 }
-dialog:has(.expanded) h2 {
-  margin-right: auto;
-  font-size: 18px;
-  font-weight: 550;
-}
+#now-playing .retry-sync { margin-right: auto; }
 dialog:has(.expanded) > .row .round {
   background: #ffffff14;
 }
@@ -965,6 +974,12 @@ canvas {
   filter: none;
   opacity: 1;
 }
+.lyric-flow .instrumental .syllable {
+  display: inline-block;
+  font-size: 1.4em;
+  line-height: .7;
+  margin-inline-end: .12em;
+}
 .lyric-flow .backing {
   display: block;
   font-size: .7em;
@@ -987,7 +1002,7 @@ canvas {
   text-shadow: 0 0 16px #ffffff40;
 }
 @media (max-width: 959px) {
-  dialog:has(.expanded.with-lyrics) h2 {
+  dialog:has(.expanded.with-lyrics) > .row {
     margin-left: 56px;
   }
   .expanded.with-lyrics > .cover {
@@ -1004,9 +1019,7 @@ canvas {
   #now-playing:has(.retry-sync) > .row {
     gap: 4px;
   }
-  #now-playing:has(.retry-sync) h2 {
-    font-size: 15px;
-  }
+
   .expanded.with-lyrics .visualizer {
     display: none;
   }
@@ -1351,4 +1364,108 @@ canvas {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+.output-name, .destination span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.deck .output-button { min-width: 0; }
+.output-name { max-width: min(27vw, 132px); }
+.compact-output { color: var(--primary); }
+@media (min-width: 1000px) {
+  .compact-output { display: none; }
+}
+
+.deck .artist-link {
+  display: block;
+  text-align: left;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0;
+  min-height: 28px;
+  font: inherit;
+  color: inherit;
+}
+.artist-link:hover, .artist-link:focus-visible { text-decoration: underline; }
+.artist-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 28px;
+  min-height: clamp(210px, 32vw, 390px);
+  padding: clamp(18px, 3vw, 44px);
+  display: flex;
+  align-items: end;
+  gap: clamp(14px, 2vw, 30px);
+  color: white;
+}
+.artist-hero .artist-banner, .artist-hero::before {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  border-radius: 0;
+  z-index: -2;
+}
+.artist-banner img { object-position: center 35%; }
+.artist-banner svg { display: none; }
+.artist-hero::before {
+  content: '';
+  z-index: -1;
+  background: linear-gradient(0deg, #000d, #0005 50%, transparent);
+}
+.artist-portrait {
+  width: clamp(74px, 15vw, 172px);
+  border-radius: 50%;
+  border: 3px solid #fffd;
+  box-shadow: 0 6px 24px #0005;
+}
+.artist-hero h2 {
+  font-size: clamp(28px, 5vw, 74px);
+  line-height: 1.06;
+  letter-spacing: -.04em;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  margin-bottom: .14em;
+}
+.artist-bio {
+  margin: 18px 0 4px;
+  max-width: 85ch;
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.artist-bio.full { display: block; }
+.artist-credits {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  font-size: 13px;
+}
+.artist-credits a { color: var(--muted); padding: 10px 0; }
+.artist-credits button { color: var(--primary); padding: 0; }
+
+.artist-top .rank, .artist-top .play-count {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.artist-top .rank {
+  min-width: 1.4em;
+  text-align: center;
+  font-weight: 650;
+  color: var(--primary);
+}
+.artist-top .duration { display: none; }
+@media (max-width: 480px) {
+  .artist-top .song { gap: 3px; padding-right: 0; }
+  .artist-top .track { gap: 9px; }
+  .artist-top .cover { width: 44px; }
+  .artist-top .rank { min-width: 1em; }
 }

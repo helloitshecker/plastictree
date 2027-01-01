@@ -217,7 +217,48 @@ function appendVocals(node, words) {
   return timed;
 }
 
-export function renderLyrics(body, {lines, text, source}) {
+// Derive the display rows without changing cached lyrics or their timing.
+function instrumentalGaps(lines, duration) {
+  if (!lines.length) return lines;
+  const rows = [];
+  let vocalEnd = 0;
+  let explicit;
+  function gap(next) {
+    const position = explicit ?? vocalEnd;
+    if (!Number.isFinite(next) || next <= position || (explicit === undefined && next - position < 4000)) return;
+    const step = (next - position) / 3;
+    const words = [0, 1, 2].map(i => ({
+      text: '.', position: position + i * step, end: position + (i + 1) * step
+    }));
+    rows.push({position, end: next, words, instrumental: true});
+  }
+  let sustained = 0;
+  for (const line of lines) {
+    if (/^(?:[.…。♪♫♬\s]*|\[?instrumental\]?)$/i.test(line.text.trim())) {
+      // A blank LRC timestamp explicitly marks the end of the previous lyric.
+      explicit ??= Math.max(sustained, line.position);
+      continue;
+    }
+    gap(line.position);
+    explicit = undefined;
+    rows.push(line);
+    let end = line.end > line.position ? line.end : 0;
+    let lastStart = line.position;
+    for (const word of line.words || []) {
+      if (Number.isFinite(word.position)) lastStart = Math.max(lastStart, word.position);
+      if (word.end > word.position) end = Math.max(end, word.end);
+    }
+    // Include overlapping backing vocals and allow for an untimed final word.
+    sustained = Math.max(sustained, end);
+    const estimate = lastStart > line.position ? lastStart + 800 : line.position + 4000;
+    vocalEnd = Math.max(sustained, end > lastStart ? end : estimate);
+  }
+  gap(duration);
+  return rows;
+}
+
+export function renderLyrics(body, {lines, text, source}, duration) {
+  lines = instrumentalGaps(lines, duration);
   let followAfter = 0;
   let recenter = false;
   let height, width;
@@ -228,13 +269,17 @@ export function renderLyrics(body, {lines, text, source}) {
   }
   body.classList.remove('browsing');
   body.onwheel = body.ontouchmove = lines.length ? browse : null;
-  const rows = lines.map(({position, end, words, text}, index) => {
+  const rows = lines.map(({position, end, words, text, instrumental}, index) => {
     const node = button('', '', () => {
       followAfter = 0;
       recenter = true;
       return call('seek', Math.max(0, position));
     });
     node.dir = 'auto';
+    if (instrumental) {
+      node.classList.add('instrumental');
+      node.setAttribute('aria-label', 'Instrumental');
+    }
     const timed = appendVocals(node, words?.length ? words : [{text: text || '♪'}]);
     let first = Infinity, last = -Infinity;
     for (const [i, word] of timed.entries()) {

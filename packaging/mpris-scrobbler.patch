@@ -1,0 +1,34 @@
+--- a/src/scrobble.h
++++ b/src/scrobble.h
+@@ -565,6 +565,11 @@
+                     scrobble.start_time = time(NULL) - (time_t)scrobble.play_time;
+                 }
+             }
++            // A player may publish metadata while stopped, then send only
++            // PlaybackStatus. Never submit the Unix epoch as a listen.
++            if (scrobble.start_time <= 0) {
++                scrobble.start_time = time(NULL);
++            }
+             add_event_now_playing(player, &scrobble, 0);
+             add_event_queue(player, &scrobble);
+         }
+--- a/src/audioscrobbler_api.h
++++ b/src/audioscrobbler_api.h
+@@ -108,7 +108,6 @@
+     const bool result = (
+             strlen(m->title) > 0LU &&
+             strlen(m->artist[0]) > 0LU &&
+-            strlen(m->album) > 0LU &&
+             // last_playing_time > 0LU &&
+             // difftime(current_time, last_playing_time) >= LASTFM_NOW_PLAYING_DELAY &&
+             m->length > 0.0L &&
+@@ -137,8 +136,7 @@
+         s->length >= (double)MIN_TRACK_LENGTH &&
+         d >= scrobble_interval &&
+         strlen(s->title) > 0 &&
+-        strlen(s->artist[0]) > 0 &&
+-        strlen(s->album) > 0
++        strlen(s->artist[0]) > 0
+     );
+     return result;
+ }

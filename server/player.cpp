@@ -38,7 +38,9 @@ Player::Player(QJsonObject settings) : config(settings) {
     if (!setDevice(session["device"].toString(config["device"].toString())))
         qWarning() << "Configured audio output unavailable; using default";
     connect(&devices, &QMediaDevices::audioOutputsChanged, this, [this] {
-        if (!deviceName.isEmpty() && !setDevice(deviceName)) setDevice({});
+        // An empty name follows the OS default, which can change even when
+        // the list of available outputs stays the same.
+        if (!receiver && !setDevice(deviceName)) setDevice({});
         emit message(command({{"cmd", "devices"}}));
         emit changed();
     });
@@ -223,8 +225,10 @@ void Player::save() {
 }
 
 QJsonObject Player::state() const {
+    const auto track = tracks.value(index);
     return {{"type", "state"},
-            {"id", id()},
+            {"id", track.id},
+            {"fileVersion", QString::number(track.modified) + ":" + QString::number(track.size)},
             {"index", index},
             {"playing", playing()},
             {"status", playing()                                             ? "Playing"
@@ -258,7 +262,9 @@ QJsonObject Player::state() const {
 
 bool Player::setDevice(QString name) {
     QAudioDevice target;
-    if (!name.isEmpty()) {
+    if (name.isEmpty()) {
+        target = QMediaDevices::defaultAudioOutput();
+    } else {
         for (auto device : QMediaDevices::audioOutputs())
             if (device.description() == name) {
                 target = device;
@@ -267,8 +273,8 @@ bool Player::setDevice(QString name) {
         if (target.isNull()) return false;
     }
     deviceName = name;
-    output->setDevice(target);
-    if (tailOutput) tailOutput->setDevice(target);
+    if (output->device().id() != target.id()) output->setDevice(target);
+    if (tailOutput && tailOutput->device().id() != target.id()) tailOutput->setDevice(target);
     return true;
 }
 
@@ -510,6 +516,8 @@ void Player::routeAudio(QObject *peer) {
         buffered = false;
         fileKey = peer ? QUuid::createUuid().toString(QUuid::WithoutBraces) : QString();
     }
+    // Resolve the current default before restoring speaker volume.
+    if (!peer && receiver) setDevice({});
     receiver = peer;
     updateGain();
     emit routeChanged();

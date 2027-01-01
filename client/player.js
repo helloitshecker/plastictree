@@ -1,4 +1,6 @@
 import {BrowserAudio} from './audio.js';
+import {downloads} from './downloads.js';
+import {setupOffline, reconnect} from './offline.js';
 import {motionArtwork} from './artwork.js';
 import {integrations} from './integrations.js';
 import {mediaControls, playerGestures} from './mobile.js';
@@ -14,6 +16,7 @@ import {
   icon,
   info,
   cover,
+  artwork,
   artist,
   song,
   time,
@@ -37,51 +40,143 @@ export function setupPlayer({navigate, menu, favorite}) {
   let output = {},
     status = '',
     received = 0;
+  let lyricCopy;
   const audio = new BrowserAudio(
     (...args) => run(call, ...args),
     (text) => {
       status = text;
       showOutput();
+    },
+    async (id, version, blob, duration) => {
+      const item = state().id === id ? current() : song(id);
+      const {jpeg} = await artwork(id).catch(() => ({}));
+      const {title, artist, album, albumartist, album_artist, genre} = item;
+      try {
+        return await downloads.save({id, version, duration, title, artist, album, albumartist, album_artist, genre},
+          blob, jpeg, lyricCopy?.id === id ? lyricCopy.data : undefined);
+      } catch (error) {
+        notify(error.name === 'QuotaExceededError' ? 'Not enough space to save this song.' : 'Could not save music on this device.');
+        throw error;
+      }
     }
   );
+  setupOffline(audio);
   on('pcm', (data) => audio.enqueue(data));
   on('flush', () => audio.flush());
-  on('disconnect', () => audio.close());
-  on('output', (value) => {
-    output = value;
-    status = 'Live';
-    if (output.here) audio.listen(output.fileKey);
-    else audio.close();
-    showOutput();
+  let deviceName = /Android|iPhone|iPad|Macintosh|Windows|Linux/.exec(navigator.userAgent)?.[0] || 'Browser';
+  try { deviceName = localStorage.getItem('device-name') || deviceName; } catch {}
+  const identify = () => call('identify', {name: deviceName, enabled: audio.enabled});
+  let recovery, picker;
+  async function enable() {
+    if (player.offline || audio.enabled) return;
+    await audio.unlock();
+    if (player.ready) await identify();
+  }
+  document.addEventListener('click', () => run(enable), {capture: true});
+  on('prepare', async ({ticket, id}) => {
+    const ready = await audio.prepare(ticket, id);
+    if (player.ready) await call('prepared', {ticket, ready});
   });
+  on('disconnect', () => {
+    if (output.here && output.fileKey && !recovery)
+      recovery = {key: output.fileKey, id: state().id, playing: state().playing};
+    if (recovery && audio.playable === recovery.id && recovery.id) {
+      status = 'Reconnecting…';
+      showOutput();
+      return;
+    }
+    audio.detach();
+    footer.hidden = true;
+    nowPlaying.close();
+  });
+  on('ready', async () => {
+    run(identify);
+    if (!recovery) return;
+    const attempt = recovery;
+    const result = await call('resumeOutput', {...attempt, position: audio.position});
+    if (attempt !== recovery) return;
+    recovery = null;
+    if (!result.accepted) audio.detach();
+    else status = audio.playable ? 'Local' : 'Buffering…';
+    audio.update(state());
+    applyOutput(player.snapshots.output);
+  });
+  on('output', value => {
+    if (value.offline) recovery = null;
+    if (!recovery) applyOutput(value);
+  });
+  function applyOutput(value) {
+    const previous = output;
+    output = value;
+    if (output.offline) status = 'Offline';
+    else if (output.here) {
+      if (!previous.here) status = 'Buffering…';
+      audio.listen(output.fileKey);
+    } else if (previous.here || !output.devices?.some(d => d.here && d.id === output.pending)) {
+      audio.detach();
+    }
+    showOutput();
+    if (previous.pending && !output.pending && !output.devices?.some(d => d.id === previous.pending && d.active)
+        && previous.target === output.target && !output.offline) notify('Transfer cancelled. Check the receiving device.');
+    if (picker?.isConnected && $('#sheet').open) outputs();
+  }
+  const outputName = () => output.offline ? 'Offline' : output.here ? 'This device'
+    : output.devices?.find(d => d.active)?.name || (output.target === 'browser' ? 'Other browser' : 'Server');
   function showOutput() {
-    const name = output.here
-      ? `This browser · ${status}`
-      : output.target === 'browser'
-        ? 'Other browser'
-        : 'Server';
-    destination.title = `Play on · ${name}`;
+    const pending = output.devices?.find(d => d.id === output.pending);
+    const name = pending ? 'Preparing ' + pending.name : outputName() + (output.here && status ? ' · ' + status : '');
+    destination.title = 'Play on · ' + name;
+    destination.setAttribute('aria-label', destination.title);
     destinationLabel.textContent = name;
+    expandedLabel.textContent = pending ? 'Preparing…' : outputName();
+    expandedLabel.title = name;
+    compactLabel.textContent = outputName() + ' · ';
   }
   function outputs() {
-    panel(
-      'Play on',
-      ...['server', 'browser'].map((key) => {
-        const here = key === 'browser';
-        const selected = here ? output.here : output.target === 'server';
-        return button(
-          here ? 'This browser' : 'Server',
-          selected ? 'check' : here ? 'headphones' : 'speaker',
-          async () => {
-            if (here) await audio.unlock();
-            await call('output', key);
-            close();
-          },
-          selected ? 'selected' : ''
-        );
+    if (player.offline) {
+      panel('Play on', el('small', '', 'Playing saved music on this device.'),
+        button('Reconnect to server', 'refresh', reconnect));
+      return;
+    }
+    const devices = [...(output.devices || [])].sort((a,b) => Number(b.here) - Number(a.here));
+    picker = panel('Play on',
+      el('small', '', 'Current output · ' + outputName()),
+      button('Server', output.target === 'server' ? 'check' : 'speaker', async () => {
+        await call('output', 'server');
+        close();
+      }),
+      ...devices.map(d => {
+        const locked = !d.here && !d.enabled;
+        const label = d.name + (d.here ? ' (this device)' : '') +
+          (locked ? ' · Tap that device to enable' : d.id === output.pending ? ' · Preparing…' : '');
+        const item = button(label, d.active ? 'check' : 'headphones', async () => {
+          if (d.here) {
+            if (downloads.enabled) navigator.storage?.persist?.().catch(() => {});
+            await audio.unlock();
+            await identify();
+          }
+          await call('handoff', d.id);
+          close();
+        }, d.active ? 'selected' : '');
+        item.disabled = locked;
+        return item;
+      }),
+      button('Rename this device', 'edit', async () => {
+        const name = prompt('Device name', deviceName)?.trim().slice(0, 40);
+        if (!name) return;
+        deviceName = name;
+        try { localStorage.setItem('device-name', name); } catch {}
+        await identify();
+      }),
+      button('Offline library', 'library_music', () => {
+        close();
+        nowPlaying.close();
+        navigate('Library', 'Offline');
       })
     );
   }
+  const expandedLabel = el('span', 'output-name');
+  const compactLabel = el('span', 'compact-output');
   const destination = action('Play on', 'devices', outputs);
   const destinationLabel = el('span');
   destination.append(destinationLabel);
@@ -96,6 +191,14 @@ export function setupPlayer({navigate, menu, favorite}) {
   const mute = action('Mute', 'volume_up', () => call('mute', !state().muted));
   function controls() {
     const play = action('Play', 'play_arrow', () => {
+      if (recovery && !player.ready && audio.playable) {
+        recovery.playing = !recovery.playing;
+        state().position = audio.position ?? state().position;
+        state().playing = recovery.playing;
+        audio.update(state());
+        sync(state());
+        return;
+      }
       audio.preview('toggle');
       return call('toggle');
     });
@@ -188,7 +291,7 @@ export function setupPlayer({navigate, menu, favorite}) {
   }
   nowPlaying.addEventListener('close', stopLyrics);
   on('meters', ({samples}) => {
-    if (!live || !scope?.isConnected) return;
+    if (!live || !scope?.isConnected || nowPlaying.classList.contains('dragging')) return;
     const ctx = scope.getContext('2d');
     ctx.clearRect(0, 0, 800, 64);
     ctx.strokeStyle = getComputedStyle(scope).getPropertyValue('--primary');
@@ -243,7 +346,7 @@ export function setupPlayer({navigate, menu, favorite}) {
   }
   function expand() {
     expanded = el('div', 'panel expanded');
-    const header = row(el('h2', '', 'Now playing'));
+    const header = row();
     if (document.fullscreenEnabled) header.append(fullscreen);
     header.append(action('Close', 'close', () => nowPlaying.close()));
     nowPlaying.replaceChildren(header, expanded);
@@ -265,7 +368,7 @@ export function setupPlayer({navigate, menu, favorite}) {
   widePlayer.addEventListener('change', () => {
     if (nowPlaying.open) showLyrics(widePlayer.matches);
   });
-  const lyricToggle = button('Lyrics', 'lyrics', () => showLyrics(!lyricsVisible));
+  const lyricToggle = action('Lyrics', 'lyrics', () => showLyrics(!lyricsVisible));
   function showLyrics(visible) {
     lyricsVisible = visible;
     lyricToggle.setAttribute('aria-pressed', visible);
@@ -274,6 +377,14 @@ export function setupPlayer({navigate, menu, favorite}) {
     if (visible) run(lyrics);
     else stopLyrics();
     motion.sync();
+  }
+  function trackInfo(item) {
+    if (player.offline || !item.artist) return info(item.title, artist(item));
+    const link = button(item.artist, '', () => {
+      nowPlaying.close();
+      navigate('Library', 'Artists', {title: item.artist, filter: {artist: item.artist}});
+    }, 'artist-link');
+    return info(item.title, link);
   }
   function renderExpanded() {
     const item = current();
@@ -291,17 +402,17 @@ export function setupPlayer({navigate, menu, favorite}) {
         'div',
         'deck',
         row(
-          info(item.title, artist(item)),
+          trackInfo(item),
           bigLike,
           action('Song options', 'more_vert', () => menu(item))
         ),
-        visualizer(item.id),
+        ...(player.offline ? [] : [visualizer(item.id)]),
         full.line,
         full.transport,
         row(
           lyricToggle,
-          button('Play on', 'devices', outputs),
-          action('Playback tools', 'timer', tools),
+          button(expandedLabel, 'devices', outputs, 'output-button'),
+          ...(player.offline ? [] : [action('Playback tools', 'timer', tools)]),
           action('Settings', 'settings', preferences)
         )
       )
@@ -319,7 +430,11 @@ export function setupPlayer({navigate, menu, favorite}) {
     const valid = () => nowPlaying.open && body.isConnected && state().id === id && !request.signal.aborted;
     function show(data) {
       cancelAnimationFrame(lyricFrame);
-      const highlight = renderLyrics(body, data);
+      if (!player.offline && downloads.enabled) {
+        lyricCopy = {id, data};
+        downloads.saveLyrics(id, state().fileVersion, data).catch(() => {});
+      }
+      const highlight = renderLyrics(body, data, state().duration);
       if (!data.lines.length) return;
       const timed = wordTimed(data.lines);
       let previous = 0, lastUpdate = -Infinity;
@@ -336,6 +451,13 @@ export function setupPlayer({navigate, menu, favorite}) {
         lyricFrame = requestAnimationFrame(update);
       }
       update();
+    }
+    if (player.offline) {
+      const saved = await downloads.lyrics(id).catch(() => null);
+      if (!valid()) return;
+      if (saved) show(saved);
+      else body.replaceChildren(el('p', 'lyric-status', 'No lyrics saved for this song'));
+      return;
     }
     const result = await call('lyrics', id).catch(() => ({text: '', lines: []}));
     if (!valid()) return;
@@ -365,7 +487,7 @@ export function setupPlayer({navigate, menu, favorite}) {
     if (!wordTimed(lines)) {
       const retry = action('Word sync unavailable · Retry', 'refresh', lyrics);
       retry.classList.add('retry-sync');
-      nowPlaying.querySelector('h2').after(retry);
+      nowPlaying.firstElementChild.prepend(retry);
     }
   }
   function playbackPosition() {
@@ -421,10 +543,10 @@ export function setupPlayer({navigate, menu, favorite}) {
   }
   function metadata() {
     const item = current();
-    summary.replaceChildren(cover(item.id), info(item.title || 'Plastic Tree', artist(item)));
+    summary.replaceChildren(cover(item.id), info(item.title || 'Plastic Tree', el('span', '', compactLabel, artist(item))));
     document.title = item.title ? `${item.title} · Plastic Tree` : 'Plastic Tree';
     if (nowPlaying.open && item.id === state().id) {
-      expanded.querySelector('.info').replaceWith(info(item.title, artist(item)));
+      expanded.querySelector('.info').replaceWith(trackInfo(item));
       motion.sync();
     }
   }
@@ -436,9 +558,14 @@ export function setupPlayer({navigate, menu, favorite}) {
     lastId = undefined;
     if (live) run(call, 'meters', true);
   });
+  on('offline', () => {
+    stopMeters();
+    like.hidden = bigLike.hidden = queue.hidden = true;
+    if (nowPlaying.open && state().id) renderExpanded();
+  });
   on('state', (s) => {
     received = performance.now();
-    audio.update(s);
+    if (!recovery) audio.update(s);
     footer.hidden = !s.id;
     if (s.id !== lastId) {
       lastId = s.id;
@@ -457,6 +584,25 @@ export function setupPlayer({navigate, menu, favorite}) {
 
   async function preferences() {
     const body = panel('Settings', 'Loading…');
+    const offlineLibrary = button('Offline library', 'library_music', () => {
+      close();
+      nowPlaying.close();
+      navigate('Library', 'Offline');
+    });
+    const autoSave = row(el('span', '', 'Save streamed songs'),
+      choice('Save streamed songs', {true: 'On', false: 'Off'}, downloads.enabled, value => {
+        downloads.enabled = value === 'true';
+        if (downloads.enabled) navigator.storage?.persist?.().catch(() => {});
+      }));
+    if (player.offline) {
+      const level = field('Volume', state().volume * 100, 'range');
+      level.oninput = () => run(call, 'volume', level.valueAsNumber / 100);
+      body.replaceChildren(el('h3', '', 'Offline playback'), row('Volume', level),
+        row('Speed', choice('Speed', {'0.75': '0.75×', 1: '1×', '1.25': '1.25×', '1.5': '1.5×', 2: '2×'},
+          state().rate, value => call('rate', Number(value)))),
+        offlineLibrary, button('Reconnect to server', 'refresh', reconnect));
+      return;
+    }
     const [{names}, caps, stats] = await Promise.all(
       ['devices', 'capabilities', 'stats'].map((cmd) => call(cmd))
     );
@@ -481,7 +627,9 @@ export function setupPlayer({navigate, menu, favorite}) {
       return row(el('span', '', name), input, label);
     };
     body.replaceChildren(
-      button('Play on', 'devices', outputs),
+      button('Play on · ' + outputName(), 'devices', outputs),
+      offlineLibrary,
+      autoSave,
       button('Discord & Last.fm', 'person', () => integrations(preferences)),
       motion.setting(),
       setting('Server device', 'device', {

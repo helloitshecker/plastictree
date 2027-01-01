@@ -91,7 +91,11 @@ See the [sample config](config.example.json) and [settings reference](docs/serve
 
 By default, only the computer running Plastic Tree can connect. Follow the [remote access guide](docs/server.md#remote-control) to set up access from your phone. Use HTTPS to install the web app from your browser's menu or **Share → Add to Home Screen** in Safari.
 
-Choose **Play on → This browser** to listen on the device you're holding. Switch back to **Server** before closing the tab if you want the music to keep playing.
+Open **Play on** to see the current output and move playback to the server or another connected browser. Tap once in the receiving browser to enable audio. Use **Rename this device** to distinguish similar phones. Keep the receiving tab open. The previous output keeps playing while the new browser prepares the song.
+
+The listening device automatically saves completed, browser-playable songs under **Library → Offline**. Visit the app over HTTPS or localhost once before going offline. You can reopen it and play saved songs without contacting the server. Downloads stay in that browser profile until removed or cleared by the browser. When storage fills, remove songs to make room. Anyone with access to the profile can play these copies.
+
+During a connection loss, a fully loaded song can keep playing. The app retries automatically and resumes from the local position if the session is still available and no other device took over. Choosing **Play offline** starts an independent local session until you choose **Reconnect**.
 
 ## Discord and Last.fm
 

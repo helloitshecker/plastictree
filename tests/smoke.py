@@ -210,6 +210,25 @@ def test(root):
         assert request(remote, "state")["id"] == b
         request(remote, "pause")
         listener = connect(port, token)
+        request(listener, "identify", {"name": "Phone", "enabled": True})
+        phone = request(remote, "output")["devices"][0]
+        assert phone["name"] == "Phone" and not phone["here"]
+        request(remote, "handoff", phone["id"])
+        prepare = receive(listener, "prepare")
+        assert request(remote, "output")["target"] == "server"
+        assert download(port, b, prepare["ticket"]) == (root / "two.wav").read_bytes()
+        request(listener, "prepared", {"ticket": prepare["ticket"], "ready": True})
+        download(port, b, prepare["ticket"], 403)
+        route = request(listener, "output")
+        assert route["here"]
+        resume = {"key": route["fileKey"], "id": b, "position": 3000, "playing": False}
+        listener.close()
+        receive(remote, "output", lambda e: e["target"] == "server" and not e["devices"])
+        listener = connect(port, token)
+        assert request(listener, "resumeOutput", resume)["accepted"]
+        assert request(remote, "state")["position"] >= 2900
+        request(remote, "output", "server")
+        assert not request(listener, "resumeOutput", resume)["accepted"]
         route = request(listener, "output", "browser")
         assert route["here"]
         key = route["fileKey"]

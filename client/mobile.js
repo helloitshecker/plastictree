@@ -11,11 +11,25 @@ function updateViewport() {
 updateViewport();
 standalone.addEventListener('change', updateViewport);
 // WebKit can ignore the viewport scale limit for multi-touch gestures.
-for (const type of ['gesturestart', 'gesturechange', 'touchmove']) {
+for (const type of ['gesturestart', 'gesturechange']) {
   document.addEventListener(type, event => {
-    if (document.documentElement.classList.contains('installed') && (!event.touches || event.touches.length > 1))
+    if (document.documentElement.classList.contains('installed'))
       event.preventDefault();
   }, {passive: false});
+}
+
+// Keep one-finger scrolling free of blocking touchmove handlers.
+function preventPinch(event) {
+  if (event.touches.length > 1 && event.cancelable) event.preventDefault();
+}
+document.addEventListener('touchstart', event => {
+  if (event.touches.length > 1 && document.documentElement.classList.contains('installed'))
+    document.addEventListener('touchmove', preventPinch, {passive: false});
+}, {passive: true});
+for (const type of ['touchend', 'touchcancel']) {
+  document.addEventListener(type, event => {
+    if (event.touches.length < 2) document.removeEventListener('touchmove', preventPinch);
+  }, {passive: true});
 }
 
 // Mobile browsers can require a playing media element before exposing system
@@ -169,85 +183,168 @@ export function mediaControls(audio, current) {
   on('track', metadata);
 }
 
+// Both the footer and the cover can move the same dialog. Keep its current
+// position available for a new touch without measuring a moving element.
+const motions = new WeakMap();
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+function paintDrag(motion, position) {
+  const {node, horizontal, extent} = motion;
+  motion.position = horizontal ? position : Math.max(0, position);
+  if (horizontal) {
+    node.style.translate = position + 'px 0';
+    node.style.opacity = Math.max(0, 1 - Math.abs(position) / extent);
+  } else {
+    node.style.translate = '0 ' + motion.position + 'px';
+    node.style.setProperty('--dim', Math.max(0, 1 - motion.position / extent));
+  }
+}
+
+function clearDrag(motion) {
+  const {node} = motion;
+  cancelAnimationFrame(motion.frame);
+  motions.delete(node);
+  node.style.translate = node.style.opacity = node.style.willChange = '';
+  node.style.removeProperty('--dim');
+  node.classList.remove('dragging');
+}
+
+// Critically damped spring evaluated in elapsed seconds, independent of
+// refresh rate. The release velocity is in CSS pixels per millisecond.
+function settle(motion, target, velocity, complete) {
+  const offset = motion.position - target;
+  const speed = motion.horizontal ? 34 : 24;
+  const slope = speed * offset + 1000 * velocity;
+  const started = performance.now();
+  function step(now) {
+    const t = Math.max(0, now - started) / 1000;
+    const error = (offset + slope * t) * Math.exp(-speed * t);
+    if (reducedMotion.matches || t * speed >= 10 || (t * speed > 3 && Math.abs(error) < .5)) {
+      if (motion.horizontal && target !== 0) {
+        // Keep the outgoing artwork offscreen until the new track arrives.
+        paintDrag(motion, target);
+      } else clearDrag(motion);
+      complete?.();
+      return;
+    }
+    paintDrag(motion, target + error);
+    motion.frame = requestAnimationFrame(step);
+  }
+  motion.frame = requestAnimationFrame(step);
+}
+
 export function playerGestures(surface, direction, verticalAction) {
   const opening = direction === 'up';
   const dialog = document.querySelector('#now-playing');
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let start;
   let suppressClick = false;
-  let settling = false;
-  surface.addEventListener('pointerdown', (event) => {
+  if (opening) dialog.addEventListener('close', () => {
+    const motion = motions.get(dialog);
+    if (motion && !dialog.open) clearDrag(motion);
+  });
+
+  surface.addEventListener('pointerdown', event => {
     if (!event.isPrimary) return;
     suppressClick = false;
-    if (settling) return;
-    start = undefined;
     if (event.pointerType !== 'touch' || event.target.closest('input') || !state().id) return;
-    start = {id: event.pointerId, x: event.clientX, y: event.clientY, track: state().id};
-  });
+    start = {id: event.pointerId, x: event.clientX, y: event.clientY, track: state().id,
+      time: event.timeStamp, distance: 0, velocity: 0};
+  }, {passive: true});
+
+  function sample(event) {
+    const distance = start.motion.horizontal ? event.clientX - start.x : event.clientY - start.y;
+    const dt = event.timeStamp - start.time;
+    if (dt > 0) {
+      const speed = Math.max(-3, Math.min(3, (distance - start.distance) / dt));
+      // Time-based smoothing gives the same fling on 60 and 120 Hz panels.
+      start.velocity = dt > 90 ? 0 : speed + (start.velocity - speed) * Math.exp(-dt / 28);
+      start.time = event.timeStamp;
+      start.distance = distance;
+    }
+    start.position = start.origin + distance;
+  }
+
   surface.addEventListener('pointermove', event => {
     if (start?.id !== event.pointerId) return;
-    const dx = event.clientX - start.x;
-    const dy = event.clientY - start.y;
-    if (!start.node) {
-      if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
-      start.horizontal = Math.abs(dx) > Math.abs(dy) * 1.2;
-      if (!start.horizontal && (opening ? -dy : dy) < Math.abs(dx) * 1.2) return;
+    if (!start.motion) {
+      const dx = Math.abs(event.clientX - start.x);
+      const dy = event.clientY - start.y;
+      if (Math.max(dx, Math.abs(dy)) < 10) return;
+      const horizontal = dx > Math.abs(dy) * 1.2;
+      if (!horizontal && (opening ? -dy : dy) < dx * 1.2 &&
+          !(motions.has(dialog) && Math.abs(dy) >= dx * 1.2)) return;
+      const node = horizontal ? (opening ? surface.querySelector('.summary') : surface) : dialog;
+      const previous = motions.get(node);
+      if (previous) cancelAnimationFrame(previous.frame);
+      const extent = horizontal ? Math.max(1, node.clientWidth) : innerHeight;
+      start.origin = previous?.position ?? (!horizontal && opening ? surface.getBoundingClientRect().top : 0);
+      start.motion = {node, horizontal, extent, position: start.origin};
+      motions.set(node, start.motion);
       surface.setPointerCapture(event.pointerId);
       suppressClick = true;
-      start.node = start.horizontal ? (opening ? surface.querySelector('.summary') : surface) : dialog;
-      if (!start.horizontal) {
-        dialog.classList.add('dragging');
-        if (opening) verticalAction();
+      node.style.willChange = horizontal ? 'translate, opacity' : 'translate';
+      node.classList.add('dragging');
+      if (!horizontal && opening) {
+        verticalAction();
+        dialog.querySelector('.expanded > .cover')?.classList.add('swiped');
       }
     }
-    const {node, horizontal} = start;
-    if (horizontal) {
-      node.style.translate = `${dx}px 0`;
-      node.style.opacity = Math.max(.3, 1 - Math.abs(dx) / node.clientWidth);
-    } else {
-      const y = Math.max(0, (opening ? surface.getBoundingClientRect().top : 0) + dy);
-      node.style.translate = `0 ${y}px`;
-      node.style.setProperty('--dim', Math.max(0, 1 - y / innerHeight));
-    }
-  });
-  async function finish(event) {
+    sample(event);
+    const {motion} = start;
+    if (!motion.frame) motion.frame = requestAnimationFrame(() => {
+      motion.frame = 0;
+      if (start?.motion === motion && motions.get(motion.node) === motion)
+        paintDrag(motion, start.position);
+    });
+  }, {passive: true});
+
+  function finish(event) {
     if (event.type === 'lostpointercapture' && event.target !== surface) return;
     if (start?.id !== event.pointerId) return;
-    const {node, horizontal, track, x, y} = start;
+    const {motion, track, origin} = start;
+    const released = event.type === 'pointerup' && track === state().id;
+    if (motion && released) sample(event);
+    const {position, velocity} = start;
     start = undefined;
-    if (!node) return;
-    settling = true;
-    const distance = horizontal ? event.clientX - x : (event.clientY - y) * (opening ? -1 : 1);
-    const commit = event.type === 'pointerup' && track === state().id &&
-      (horizontal ? Math.abs(distance) : distance) >= 55;
-    const hide = !horizontal && opening !== commit;
-    const sign = Math.sign(distance);
-    const translate = horizontal && commit ? `${sign * node.clientWidth}px 0` : hide ? '0 100%' : '0 0';
-    const duration = reduced.matches ? 0 : horizontal && commit ? 130 : 260;
-    const easing = 'cubic-bezier(.2,0,0,1)';
-    if (!horizontal) node.style.setProperty('--dim', hide ? 0 : 1);
-    const animation = node.animate([
-      {translate: node.style.translate, opacity: node.style.opacity || 1},
-      {translate, opacity: horizontal && commit ? 0 : 1}
-    ], {duration, easing, fill: 'forwards'});
-    await animation.finished.catch(() => {});
-    node.style.translate = node.style.opacity = '';
-    if (horizontal && commit && track === state().id) {
-      await run(call, sign < 0 ? 'next' : 'previous');
-      const incoming = opening ? node : dialog.querySelector('.expanded > .cover');
-      incoming?.animate([{translate: `${-sign * 35}% 0`, opacity: 0}, {translate: '0 0', opacity: 1}],
-        {duration: reduced.matches ? 0 : 280, easing});
-    } else if (!horizontal) {
-      if (hide) dialog.close();
-      dialog.classList.remove('dragging');
-      dialog.style.removeProperty('--dim');
+    if (!motion || motions.get(motion.node) !== motion) return;
+    cancelAnimationFrame(motion.frame);
+    const {node, horizontal, extent} = motion;
+    const distance = position - origin;
+    const projected = distance + velocity * 100;
+    const commit = released && Math.abs(distance) >= 18 &&
+      (horizontal ? Math.abs(projected) : projected * (opening ? -1 : 1)) >= 55;
+    if (!horizontal) {
+      const hide = opening !== commit;
+      settle(motion, hide ? extent : 0, released ? velocity : 0, () => {
+        if (hide) dialog.close();
+      });
+      return;
     }
-    animation.cancel();
-    settling = false;
+    const sign = Math.sign(projected);
+    settle(motion, commit ? sign * extent : 0, released ? velocity : 0, async () => {
+      if (!commit) return;
+      if (track !== state().id) return clearDrag(motion);
+      // A slow controller response must not leave the player invisible.
+      const restore = setTimeout(() => {
+        if (motions.get(node) === motion) clearDrag(motion);
+      }, 450);
+      await run(call, sign < 0 ? 'next' : 'previous');
+      clearTimeout(restore);
+      if (motions.get(node) !== motion) return;
+      clearDrag(motion);
+      const incoming = opening ? node : dialog.querySelector('.expanded > .cover');
+      if (!incoming?.isConnected || motions.has(incoming) || reducedMotion.matches) return;
+      const arrival = {node: incoming, horizontal: true, extent};
+      motions.set(incoming, arrival);
+      if (!opening) incoming.classList.add('swiped');
+      incoming.style.willChange = 'translate, opacity';
+      paintDrag(arrival, -sign * extent * .35);
+      settle(arrival, 0, 0);
+    });
   }
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) surface.addEventListener(type, finish);
   // A swipe starting on a transport button can also produce a synthetic tap.
-  surface.addEventListener('click', (event) => {
+  surface.addEventListener('click', event => {
     if (!suppressClick || !event.detail) return;
     event.preventDefault();
     event.stopImmediatePropagation();

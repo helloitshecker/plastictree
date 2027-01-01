@@ -115,6 +115,7 @@ export function motionArtwork(dialog, current) {
   }
 
   function sync() {
+    if (state().offline) return reset();
     if (!dialog.open || !target) return;
     const enabled = mode === 'on' || (mode === 'auto' && !reduceMotion.matches && !navigator.connection?.saveData);
     if (!enabled) return reset();

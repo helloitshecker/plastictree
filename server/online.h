@@ -16,6 +16,8 @@ class OnlineMedia {
 
   private:
     void get(QUrl url, Bytes reply, bool video = false);
+    void artist(const QString &name, Reply reply);
+    void wikipedia(const QString &name, QJsonObject result, Reply reply, bool band = false);
     void artwork(const QString &id, const QJsonObject &data, Reply reply);
     QCache<QUrl, QByteArray> cache{32768}; // KiB
     QHash<QUrl, QList<Bytes>> pending;

@@ -7,6 +7,14 @@
 #include <QUuid>
 
 namespace {
+QString wikiPhoto(QUrl photo) {
+    if (photo.scheme().isEmpty()) photo.setScheme("https");
+    if (photo.scheme() != "https" || !photo.userInfo().isEmpty() || photo.port(443) != 443 ||
+        (photo.host() != "upload.wikimedia.org" && photo.host() != "thumb.wikimedia.org")) return {};
+    photo.setQuery(QString());
+    return photo.toString();
+}
+
 QUrl appleUrl(const QUrl &url, const QString &suffix) {
     if (url.scheme() == "https" && url.host() == "mvod.itunes.apple.com" && url.port(443) == 443 &&
         url.userInfo().isEmpty() && url.path().startsWith("/itunes-assets/") && url.path().endsWith(suffix))
@@ -68,9 +76,91 @@ void OnlineMedia::get(QUrl url, Bytes reply, bool video) {
     });
 }
 
+// Only resolve catalog artists. No client-supplied URL is ever fetched.
+void OnlineMedia::artist(const QString &name, Reply reply) {
+    const auto encoded = QUrl::toPercentEncoding(name);
+    const auto profile = "https://www.last.fm/music/" + QString::fromLatin1(encoded);
+    get(QUrl(profile), [this, name, profile, reply](QByteArray bytes) {
+        QJsonObject result{{"type", "online"}, {"profile", profile}};
+        const auto html = QString::fromUtf8(bytes);
+        static const QRegularExpression image(R"(https://lastfm\.freetls\.fastly\.net/i/u/[^/"' ]+/([a-fA-F0-9]{32})\.(jpg|png|webp))");
+        static const QRegularExpression portrait(R"(property=["']og:image["'][^>]*>)");
+        static const QRegularExpression banner(R"(class=["'][^"']*header-new-background[^"']*["'][^>]*>)");
+        auto photo = [&](const QRegularExpression &field) {
+            const auto match = image.match(field.match(html).captured());
+            if (!match.hasMatch() || match.captured(1) == "2a96cbd8b46e442fc41c2b86b821562f") return QString();
+            return "https://lastfm.freetls.fastly.net/i/u/770x0/" + match.captured(1) + "." + match.captured(2);
+        };
+        result["portrait"] = photo(portrait);
+        result["banner"] = photo(banner);
+        static const QRegularExpression wiki(R"(<div[^>]*class=["'][^"']*wiki-content[^"']*["'][^>]*>(.*?)</div>)",
+                                             QRegularExpression::DotMatchesEverythingOption);
+        static const QRegularExpression tags("<[^>]*>");
+        auto bio = wiki.match(html).captured(1).remove(tags).simplified();
+        if (bio.endsWith("Read more")) bio.chop(9);
+        if (bio.size() > 40) result["bio"] = bio.left(6000);
+        if (!result["bio"].toString().isEmpty() && !result["portrait"].toString().isEmpty())
+            return reply(result);
+        wikipedia(name, result, reply);
+    });
+}
+
+void OnlineMedia::wikipedia(const QString &name, QJsonObject result, Reply reply, bool band) {
+    const auto title = name + (band ? " (band)" : "");
+    const auto path = QUrl::toPercentEncoding(QString(title).replace(' ', '_'));
+    const auto url = QUrl::fromEncoded("https://en.wikipedia.org/api/rest_v1/page/summary/" + path);
+    get(url, [this, name, result, reply, band, path](QByteArray bytes) mutable {
+        const auto data = QJsonDocument::fromJson(bytes).object();
+        static const QRegularExpression music(
+            R"(\b(band|musician|singer|songwriter|composer|rapper|vocalist|guitarist|pianist|DJ|duo|orchestra|music(al)? (group|artist|project|producer)|record producer|hip hop group)\b)",
+            QRegularExpression::CaseInsensitiveOption);
+        const auto text = data["extract"].toString();
+        if (data["type"] != "standard" || !music.match(data["description"].toString() + " " + text.left(180)).hasMatch()) {
+            if (!band && !bytes.isEmpty()) return wikipedia(name, result, reply, true);
+            return reply(result);
+        }
+        result["wiki"] = "https://en.wikipedia.org/wiki/" + QString::fromLatin1(path);
+        result["summary"] = text.left(6000);
+        const auto original = wikiPhoto(QUrl(data["originalimage"].toObject()["source"].toString()));
+        result["photo"] = original;
+        if (!result["banner"].toString().isEmpty() || !result["portrait"].toString().isEmpty())
+            return reply(result);
+
+        // Only use gallery photos whose captions identify the artist performing.
+        // Articles often include unrelated venues, logos and album covers.
+        const auto gallery = QUrl::fromEncoded("https://en.wikipedia.org/api/rest_v1/page/media-list/" + path);
+        get(gallery, [result, reply, name, data](QByteArray bytes) mutable {
+            const auto items = QJsonDocument::fromJson(bytes).object()["items"].toArray();
+            for (const auto &entry : items) {
+                const auto item = entry.toObject();
+                const auto caption = item["caption"].toObject()["text"].toString();
+                if (item["type"] != "image" || item["leadImage"].toBool() ||
+                    !caption.startsWith(name + " performing ", Qt::CaseInsensitive)) continue;
+                const auto sources = item["srcset"].toArray();
+                if (sources.isEmpty()) continue;
+                const auto url = wikiPhoto(QUrl(sources.last().toObject()["src"].toString()));
+                if (url.isEmpty()) continue;
+                result["concert"] = url;
+                const auto thumb = wikiPhoto(QUrl(data["thumbnail"].toObject()["source"].toString()));
+                if (!thumb.isEmpty()) result["photo"] = thumb;
+                break;
+            }
+            reply(result);
+        });
+    });
+}
+
 void OnlineMedia::lookup(const Player &player, const QJsonObject &options, Reply reply) {
     const auto id = player.id();
     const auto kind = options["kind"].toString();
+    if (kind == "artist") {
+        const auto name = options["name"].toString();
+        if (!name.trimmed().isEmpty() && name.size() <= 240 && name != "." && name != "..") {
+            for (const auto &track : player.tracks)
+                if (track.tags["artist"].toString() == name) return artist(name, reply);
+        }
+        return reply({{"type", "error"}, {"message", "Unknown artist"}});
+    }
     if (id.isEmpty() || id != options["id"].toString())
         return reply({{"type", "error"}, {"message", "Track changed"}});
     QUrl url;

@@ -14,6 +14,7 @@
 #include "debug.h"
 #endif
 #include <deque>
+#include <QUuid>
 
 namespace net = boost::asio;
 namespace beast = boost::beast;
@@ -23,6 +24,7 @@ using tcp = net::ip::tcp;
 using namespace std::chrono_literals;
 
 namespace {
+class Peer;
 struct Hub {
     Player &player;
     QString token;
@@ -32,6 +34,9 @@ struct Hub {
     std::string proxyHost;
     Integrations &integrations;
     OnlineMedia online;
+    QMap<QString, Peer *> devices;
+    QString pending, ticket, preparingId, resumeKey, resumeId;
+    QTimer timeout{};
 #ifdef PT_DEBUG
     LiveReload reload;
 #endif
@@ -54,6 +59,23 @@ class Peer : public QObject, public std::enable_shared_from_this<Peer> {
     std::deque<Frame> outgoing;
     qsizetype queued = 0;
     bool ready = false;
+    QString deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QString name;
+    bool enabled = false;
+
+    void broadcast() {
+        for (auto *peer : hub.devices) peer->send(peer->routing());
+    }
+    void cancelTransfer() {
+        hub.timeout.stop();
+        hub.pending.clear();
+        hub.ticket.clear();
+    }
+    void transfer(Peer *target) {
+        cancelTransfer();
+        hub.resumeKey.clear();
+        hub.player.routeAudio(target);
+    }
     QMetaObject::Connection meters;
     QTimer login;
 
@@ -61,12 +83,23 @@ class Peer : public QObject, public std::enable_shared_from_this<Peer> {
     Peer(Hub &hub, tcp::socket stream) : hub(hub), socket(std::move(stream)) { ++hub.count; }
     ~Peer() {
         hub.player.disconnect(this);
+        if (!ready) { --hub.count; return; }
+        hub.devices.remove(deviceId);
+        if (hub.pending == deviceId) cancelTransfer();
         if (hub.player.browser() == this) {
             // A lost connection must never start playing on unattended speakers.
+            auto key = hub.player.downloadKey();
             if (hub.player.playing()) hub.player.media->pause();
+            hub.resumeKey = key;
+            hub.resumeId = hub.player.id();
             hub.player.routeAudio(nullptr);
         }
+        broadcast();
         --hub.count;
+    }
+    void expire() {
+        cancelTransfer();
+        broadcast();
     }
     void start() {
         request.body_limit(0);
@@ -164,7 +197,8 @@ class Peer : public QObject, public std::enable_shared_from_this<Peer> {
         if (ext == "js" || ext == "mjs") mime = "text/javascript";
         if (ext == "webmanifest") mime = "application/manifest+json";
         response.set(http::field::content_type, mime.toStdString());
-        std::string policy = "default-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; "
+        std::string policy = "default-src 'self'; img-src 'self' data: blob: https://lastfm.freetls.fastly.net "
+                             "https://upload.wikimedia.org https://thumb.wikimedia.org; frame-ancestors 'none'; "
                              "media-src 'self' blob: https://mvod.itunes.apple.com; "
                              "connect-src 'self' https://api.betterlyrics.org https://artwork.boidu.dev "
                              "https://unison.betterlyrics.org https://mvod.itunes.apple.com";
@@ -181,6 +215,9 @@ class Peer : public QObject, public std::enable_shared_from_this<Peer> {
         auto &player = hub.player;
         const auto &id = parts.first();
         downloadKey = player.downloadKey();
+        if (parts.size() == 1 && hub.preparingId == id && !hub.ticket.isEmpty() &&
+            request.get()[http::field::authorization] == "Bearer " + hub.ticket.toStdString())
+            downloadKey = hub.ticket;
         if (downloadKey.isEmpty() ||
             request.get()[http::field::authorization] != "Bearer " + downloadKey.toStdString())
             return respond(403);
@@ -248,7 +285,7 @@ class Peer : public QObject, public std::enable_shared_from_this<Peer> {
     }
     void writeAudio() {
         // Respect socket backpressure and stop as soon as playback moves elsewhere.
-        if (!remaining || downloadKey != hub.player.downloadKey() || downloadId != hub.player.id())
+        if (!remaining || (downloadKey != hub.player.downloadKey() && downloadKey != hub.ticket) || downloadId != hub.player.id())
             return drop();
         block = audioFile.read(qMin<qint64>(remaining, 128 * 1024));
         if (block.isEmpty()) return drop();
@@ -275,11 +312,20 @@ class Peer : public QObject, public std::enable_shared_from_this<Peer> {
         auto *owner = hub.player.browser();
         QJsonObject route{{"type","output"},{"target",owner ? "browser" : "server"},{"here",owner == this}};
         if (owner == this) route["fileKey"] = hub.player.downloadKey();
+        QJsonArray devices;
+        for (auto *peer : hub.devices) {
+            if (peer->name.isEmpty()) continue;
+            devices.append(QJsonObject{{"id",peer->deviceId},{"name",peer->name},
+                {"enabled",peer->enabled},{"here",peer == this},{"active",peer == owner}});
+        }
+        route["devices"] = devices;
+        route["pending"] = hub.pending;
         return route;
     }
     void welcome() {
         login.stop();
         ready = true;
+        hub.devices.insert(deviceId, this);
         auto &p = hub.player;
         connect(&p, &Player::message, this, &Peer::send);
         connect(&p, &Player::changed, this, [this] { send(hub.player.state()); });
@@ -324,9 +370,46 @@ class Peer : public QObject, public std::enable_shared_from_this<Peer> {
             if (auto peer = weak.lock()) peer->send(result);
         };
         auto cmd = r["cmd"].toString();
-        if (cmd == "output") {
-            if (r["value"] == "browser") hub.player.routeAudio(this);
-            else if (r["value"] == "server") hub.player.routeAudio(nullptr);
+        auto value = r["value"].toObject();
+        if (cmd == "identify") {
+            name = value["name"].toString().simplified().left(40);
+            enabled = value["enabled"].toBool();
+            broadcast();
+            reply({});
+        } else if (cmd == "handoff") {
+            auto *target = hub.devices.value(r["value"].toString());
+            if (!target || !target->enabled)
+                return reply({{"type","error"},{"message","Tap the receiving device to enable audio"}});
+            cancelTransfer();
+            if (target != hub.player.browser()) {
+                hub.pending = target->deviceId;
+                hub.ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                hub.preparingId = hub.player.id();
+                hub.timeout.start(15000);
+                target->send({{"type","prepare"},{"ticket",hub.ticket},{"id",hub.preparingId}});
+            }
+            broadcast();
+            reply({});
+        } else if (cmd == "prepared") {
+            if (hub.pending == deviceId && hub.ticket == value["ticket"].toString()) {
+                if (value["ready"].toBool() && hub.preparingId == hub.player.id()) transfer(this);
+                else { cancelTransfer(); broadcast(); }
+            }
+            reply({});
+        } else if (cmd == "resumeOutput") {
+            auto &p = hub.player;
+            auto key = value["key"].toString();
+            bool accepted = !key.isEmpty() && hub.pending.isEmpty() && value["id"] == p.id() &&
+                (key == p.downloadKey() || (key == hub.resumeKey && p.id() == hub.resumeId && !p.playing()));
+            if (accepted) {
+                transfer(this);
+                if (value["position"].isDouble()) p.seek(value["position"].toInteger());
+                if (value["playing"].toBool()) p.media->play();
+            }
+            reply({{"type","resume"},{"accepted",accepted}});
+        } else if (cmd == "output") {
+            if (r["value"] == "browser") transfer(this);
+            else if (r["value"] == "server") transfer(nullptr);
             else if (r.contains("value") && !r["value"].isNull())
                 return reply({{"type","error"},{"message","Invalid output"}});
             reply(routing());
@@ -382,6 +465,13 @@ void serve(Player &player, const QJsonObject &config) {
     Integrations integrations(player, config["dataDir"].toString());
     Hub hub{player, qEnvironmentVariable("PLASTICTREE_TOKEN", config["token"].toString()),
             QDir(root).canonicalPath(), 0, qBound(1, config["maxClients"].toInt(64), 1024), {}, integrations};
+    hub.timeout.setSingleShot(true);
+    QObject::connect(&hub.timeout, &QTimer::timeout, [&hub] {
+        if (auto *target = hub.devices.value(hub.pending)) target->expire();
+    });
+    QObject::connect(&player, &Player::changed, &hub.timeout, [&hub] {
+        if (hub.player.playing() || hub.resumeId != hub.player.id()) hub.resumeKey.clear();
+    });
     auto proxy = config["trustedProxyHost"].toString().trimmed().toLower();
     if (!proxy.isEmpty()) {
         QUrl url("https://" + proxy, QUrl::StrictMode);
@@ -413,6 +503,9 @@ void serve(Player &player, const QJsonObject &config) {
     pump.start(15);
     QCoreApplication::exec();
     if (player.browser()) {
+        // The daemon pauses its own clock on shutdown. This is not a user
+        // pause command for a browser continuing from its offline copy.
+        QObject::disconnect(&player, nullptr, player.browser(), nullptr);
         if (player.playing()) player.media->pause();
         player.routeAudio(nullptr);
     }

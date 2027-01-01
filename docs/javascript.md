@@ -114,9 +114,13 @@ function seek(ms) {
 
 ### Whole-track handoff
 
+The app registers each browser with `identify` carrying `{name,enabled}`. The `output.devices` array lists connected browsers with session IDs, names and `active`, `here` and `enabled` flags. Send `handoff` with a device ID to ask that browser to prepare playback. Only the selected socket receives `prepare` with the current track ID and a temporary bearer ticket for that file. It replies with `prepared` carrying `{ticket,ready}`. Cancellation, a superseding transfer or a 15-second timeout invalidates the ticket. The built-in client switches to the streaming fallback after eight seconds of preparation.
+
+On reconnect, `resumeOutput` accepts `{key,id,position,playing}` from the former listener and returns `accepted`. The previous key cannot reclaim an output after a different route takes over.
+
 The listening socket alone receives `output.fileKey`. Keep it in memory. While live PCM starts, the helper fetches `GET /audio/<current-track-id>` with `Authorization: Bearer <fileKey>`. The response is the entire original file, transferred as fast as the connection allows. Only the current ID is authorized. Switching output revokes the key. Never include it in a URL or logs.
 
-After the native audio element starts playing the downloaded Blob, `buffered` with the track ID stops PCM for that track. `buffered` with `null` resumes PCM. Track changes, alternate audio streams and output changes reset the handoff. The helper revokes the Blob URL on track or output change. `state` and `flush` events continue to drive playback, seeking, rate, gain and remote controls. Playback still requires the control connection.
+After the native audio element starts playing the downloaded Blob, `buffered` with the track ID stops PCM for that track. `buffered` with `null` resumes PCM. Track changes, alternate audio streams and output changes reset the handoff. The helper revokes the Blob URL on track or output change. `state` and `flush` events continue to drive playback, seeking, rate, gain and remote controls. A complete, playable file can continue through a control connection outage.
 
 ### Rolling buffer
 

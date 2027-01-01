@@ -20,7 +20,7 @@ class DesktopScrobbler : public QObject {
     void start();
     void stop();
     void authorized(int code);
-    QString root, credentials, daemon, signon, proxy, problem, url;
+    QString root, credentials, daemon, signon, proxy, problem, url, submissionWarning, nowPlayingWarning;
     bool running = false, finishing = false;
     Reply pending;
     QTemporaryDir runtime;

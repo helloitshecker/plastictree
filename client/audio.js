@@ -1,4 +1,5 @@
 import { ReadAhead } from './ahead.js';
+import {downloads} from './downloads.js';
 
 // Start on live PCM, buffer ahead, then use the original file when available.
 export class BrowserAudio {
@@ -16,11 +17,35 @@ export class BrowserAudio {
   #fileGain;
   #ahead;
   #resync = false;
+  #cache;
 
-  constructor(send, status = () => {}) {
+  constructor(send, status = () => {}, cache) {
     this.#send = send;
     this.#status = status;
+    this.#cache = cache;
   }
+
+  get enabled() { return this.#context?.state === 'running'; }
+
+  // Decode the incoming file silently while the previous output keeps playing.
+  async prepare(ticket, id) {
+    if (!this.enabled || id !== this.#state.id) return false;
+    if (!id || this.#state.audioTrack > 0 || this.#state.fading) return true;
+    this.#release();
+    return new Promise(resolve => {
+      // Fall back to rolling segments for large or unsupported originals.
+      const timer = setTimeout(() => {
+        this.#release();
+        resolve(this.enabled);
+      }, 8000);
+      this.#download(id, ticket, () => {
+        clearTimeout(timer);
+        resolve(this.enabled);
+      });
+    });
+  }
+
+  get playable() { return this.#file?.ready ? this.#file.id : null; }
 
   get position() {
     if (this.#file?.active) return Math.round(this.#element.currentTime * 1000);
@@ -58,8 +83,17 @@ export class BrowserAudio {
     if (!this.#context) return;
     this.#master.gain.value = state.muted ? 0 : 1;
     if (!state.playing) this.flush();
-    if (!this.#key || !this.#element) return;
-    if (this.#file && this.#file.id !== state.id) this.#release();
+    if ((!this.#key && !state.offline) || !this.#element) return;
+    if (this.#file && (this.#file.id !== state.id || this.#file.version !== state.fileVersion)) this.#release();
+    if (state.offline) {
+      this.#key = undefined;
+      this.#ahead?.reset(false);
+      this.#clearPCM();
+      if (!state.id) return;
+      if (!this.#file) this.#download(state.id);
+      if (this.#file?.ready) this.#sync();
+      return;
+    }
     if (!state.id || state.fading) {
       this.#ahead.reset();
       this.#release();
@@ -73,12 +107,13 @@ export class BrowserAudio {
     if (this.#file?.ready) this.#sync();
     // AudioBufferSourceNode changes pitch at non-native rates.
     if (state.rate !== 1 && state.pitchCompensation) this.#ahead.reset();
-    else if (!this.#file?.active && state.playing && state.duration > 0 && state.audioTrack >= 0)
+    else if (!this.#file?.ready && state.playing && state.duration > 0 && state.audioTrack >= 0)
       this.#ahead.update(state);
   }
 
   listen(key) {
     if (!key || !this.#element || this.#key === key) return;
+    this.#ahead?.reset(false);
     this.#key = key;
     this.#ahead = new ReadAhead(this.#context, this.#master, key, id => {
       this.#clearPCM();
@@ -87,27 +122,50 @@ export class BrowserAudio {
       this.#send('buffered', null);
       this.#status('Live');
     }, this.#status);
-    this.update(this.#state);
+    // Account for time spent preparing since the last server progress event.
+    const elapsed = this.#state.playing ? (performance.now() - this.#lastUpdate) * this.#state.rate : 0;
+    this.update({...this.#state, position: this.#state.position + elapsed});
+    if (this.#file?.active) this.#send('buffered', this.#file.id);
   }
 
-  async #download(id) {
-    const file = this.#file = {id, controller: new AbortController()};
+  async #download(id, key = this.#key, prepared) {
+    const {fileVersion: version, offline} = this.#state;
+    const file = this.#file = {id, version, prepared, controller: new AbortController()};
     this.#status('Loading…');
     try {
-      const response = await fetch(`/audio/${encodeURIComponent(id)}`, {
-        headers: {Authorization: `Bearer ${this.#key}`},
-        signal: file.controller.signal, cache: 'no-store', redirect: 'error', priority: 'low'
-      });
-      if (!response.ok) throw new Error('Track unavailable');
-      const blob = await response.blob();
+      let blob = await downloads.audio(id, version).catch(() => null);
+      if (this.#file !== file) return;
+      file.saved = !!blob;
+      if (!blob) {
+        if (offline) throw new Error('Missing download');
+        const response = await fetch(`/audio/${encodeURIComponent(id)}`, {
+          headers: {Authorization: `Bearer ${key}`},
+          signal: file.controller.signal, cache: 'no-store', redirect: 'error', priority: 'high'
+        });
+        if (!response.ok) throw new Error('Track unavailable');
+        blob = await response.blob();
+        if (!blob.size || (version && blob.size !== Number(version.split(':')[1])))
+          throw new Error('Incomplete download');
+      }
       if (this.#file !== file) return;
       file.url = URL.createObjectURL(blob);
       const element = this.#element;
       element.onerror = () => this.#fallback(file);
+      element.onended = () => {
+        if (this.#state.offline && this.#file === file) this.#send('ended');
+      };
       element.oncanplay = () => {
         if (this.#file !== file || file.ready) return;
         file.ready = true;
+        file.save = () => {
+          if (file.saved || !downloads.enabled || !this.#cache) return;
+          this.#cache(id, version, blob, Math.round(element.duration * 1000)).then(saved => {
+            file.saved = saved;
+            if (saved && this.#file === file) this.#status('Saved offline');
+          }).catch(() => this.#cacheError(file));
+        }
         this.#resync = true;
+        if (!this.#key && !offline) return prepared?.();
         this.#sync();
       };
       element.src = file.url;
@@ -117,13 +175,21 @@ export class BrowserAudio {
     }
   }
 
+  #cacheError(file) {
+    if (this.#file === file) this.#status('Storage unavailable');
+  }
+
   #sync() {
     const file = this.#file;
     const element = this.#element;
     const state = this.#state;
-    const elapsed = state.playing ? (performance.now() - this.#lastUpdate) * state.rate : 0;
+    if (state.playing && file.save) {
+      file.save();
+      file.save = null;
+    }
+    const elapsed = state.playing && !state.offline ? (performance.now() - this.#lastUpdate) * state.rate : 0;
     const position = Math.min(element.duration, (state.position + elapsed) / 1000);
-    if (this.#resync || Math.abs(element.currentTime - position) > 0.75) {
+    if (this.#resync || (!state.offline && Math.abs(element.currentTime - position) > 0.75)) {
       this.#resync = false;
       if (Number.isFinite(position)) element.currentTime = position;
     }
@@ -132,7 +198,7 @@ export class BrowserAudio {
     if (file.active) this.#fileGain.gain.value = state.effectiveVolume;
     if (!state.playing) {
       element.pause();
-      this.#status('Local');
+      this.#status(file.saved ? 'Saved offline' : 'Local');
       return;
     }
     if (!element.paused || file.starting || element.ended) return;
@@ -140,13 +206,13 @@ export class BrowserAudio {
     element.play().then(() => {
       if (this.#file !== file || !this.#state.playing || file.active) return;
       // Do not restart live PCM when handing off from the rolling buffer.
-      this.#ahead.reset(false);
+      this.#ahead?.reset(false);
       this.#clearPCM();
       this.#resync = false;
       file.active = true;
       this.#fileGain.gain.value = this.#state.effectiveVolume;
-      this.#send('buffered', file.id);
-      this.#status('Local');
+      if (!this.#state.offline) this.#send('buffered', file.id);
+      this.#status(file.saved ? 'Saved offline' : 'Local');
     }).catch(error => {
       if (error.name !== 'AbortError') this.#fallback(file);
     }).finally(() => { file.starting = false; });
@@ -154,9 +220,15 @@ export class BrowserAudio {
 
   #fallback(file) {
     if (this.#file !== file) return;
+    file.prepared?.();
+    if (this.#state.offline) {
+      this.#release();
+      this.#send('unavailable');
+      return;
+    }
     if (file.active) this.#send('buffered', null);
     this.#release();
-    this.#file = {id: file.id}; // Don't retry an unsupported codec on every state tick.
+    this.#file = {id: file.id, version: file.version}; // Don't retry an unsupported codec on every state tick.
     if (!this.#ahead.active) this.#status('Live');
   }
 
@@ -164,9 +236,10 @@ export class BrowserAudio {
     const old = this.#file;
     if (!old) return;
     this.#file = undefined;
+    old.prepared?.();
     old.controller?.abort();
     this.#fileGain.gain.value = 0;
-    this.#element.oncanplay = this.#element.onerror = null;
+    this.#element.oncanplay = this.#element.onerror = this.#element.onended = null;
     this.#element.pause();
     this.#element.removeAttribute('src');
     this.#element.load();
@@ -175,7 +248,7 @@ export class BrowserAudio {
 
   // Respond to local controls without waiting for a network round trip.
   preview(cmd, value) {
-    if (!this.#file?.active) return;
+    if (!this.#file?.ready || (!this.#file.active && cmd !== 'seek')) return;
     const element = this.#element;
     if (cmd === 'seek') element.currentTime = value / 1000;
     if (cmd === 'pause' || cmd === 'stop' || (cmd === 'toggle' && this.#state.playing)) element.pause();
@@ -229,13 +302,18 @@ export class BrowserAudio {
     this.#next.fill(0);
   }
 
-  close() {
+  detach() {
     this.#ahead?.reset(false);
     this.#ahead = undefined;
     this.#release();
-    this.#key = this.#element = this.#fileGain = undefined;
+    this.#key = undefined;
     this.#status('');
     this.flush();
+  }
+
+  close() {
+    this.detach();
+    this.#element = this.#fileGain = undefined;
     this.#context?.close();
     this.#context = this.#master = undefined;
   }

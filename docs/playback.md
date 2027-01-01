@@ -51,7 +51,7 @@ slider.onchange = async () => {
 | `volume` | Number 0–1; `state.volume` is the chosen gain. `effectiveVolume` includes ReplayGain and fade level before mute. |
 | `mute` | Boolean, reflected in `state.muted`. |
 | `devices` | Returns `{type:"devices",names:[...]}`. |
-| `device` | Exact server output name or `""` for system default. Browser audio uses the browser's audio device. |
+| `device` | Exact server output name or `""` for system default. Server playback follows changes to the system default. A named output overrides this until it disappears or playback returns from a browser. Browser audio uses the browser's audio device. |
 | `rate` | Playback speed multiplier 0.5–2. |
 | `pitchCompensation` | Boolean. Only available with Qt 6.10+; check `capabilities.pitchCompensation` and the resulting state. |
 | `audioTrack` | Zero-based audio stream selection. `state.audioTracks` is the count, `state.audioTrack` is the selected index. |

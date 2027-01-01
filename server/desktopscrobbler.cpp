@@ -39,9 +39,23 @@ DesktopScrobbler::DesktopScrobbler(QString dataDir, bool mpris)
         auto env = environment();
         env.insert("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + runtime.filePath("bus"));
         worker.setProcessEnvironment(env);
-        worker.setStandardOutputFile(QProcess::nullDevice());
         worker.setStandardErrorFile(QProcess::nullDevice());
-        worker.start(daemon, QStringList{});
+        worker.start(daemon, {"-v"});
+    });
+    // Consume only the helper's result markers. Its other output can contain
+    // private listening data, so never forward raw lines to the UI or journal.
+    connect(&worker, &QProcess::readyReadStandardOutput, this, [this] {
+        while (worker.canReadLine()) {
+            const auto line = worker.readLine().simplified();
+            if (line == "INFO scrobble::last.fm: nok")
+                submissionWarning = "Last.fm scrobble failed. Check connectivity and reconnect Last.fm if failures continue.";
+            else if (line == "INFO scrobble::last.fm: ok")
+                submissionWarning.clear();
+            else if (line == "INFO now_playing::last.fm: nok")
+                nowPlayingWarning = "Could not update Now Playing on Last.fm.";
+            else if (line == "INFO now_playing::last.fm: ok")
+                nowPlayingWarning.clear();
+        }
     });
     auto failed = [this] {
         if (!running) return;
@@ -89,13 +103,17 @@ void DesktopScrobbler::stop() {
             process->waitForFinished(300);
         }
     }
+    submissionWarning.clear();
+    nowPlayingWarning.clear();
     if (runtime.isValid()) QFile::remove(runtime.filePath("bus"));
 }
 
 QJsonObject DesktopScrobbler::status() const {
     QSettings file(credentials, QSettings::IniFormat);
     const bool linked = !file.value("lastfm/session").toString().isEmpty();
-    return {{"configured", problem.isEmpty()}, {"warning", problem}, {"provider", "mpris-scrobbler"},
+    const auto warning = !problem.isEmpty() ? problem :
+                         !submissionWarning.isEmpty() ? submissionWarning : nowPlayingWarning;
+    return {{"configured", problem.isEmpty()}, {"warning", warning}, {"provider", "mpris-scrobbler"},
             {"user", linked ? file.value("lastfm/username").toString() : QString()},
             {"scrobbling", running && linked}, {"authorizing", !url.isEmpty()}};
 }
