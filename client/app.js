@@ -1,6 +1,9 @@
 import {
   $,
   el,
+  loading,
+  loadingShape,
+  whileLoading,
   row,
   field,
   choice,
@@ -31,7 +34,8 @@ import './theme.js';
 const main = $('main'),
   content = $('#content'),
   filters = $('#filters');
-const settings = setupPlayer({navigate, menu, favorite});
+$('#connection').prepend(loadingShape());
+const settings = setupPlayer({navigate, menu, favorite, viewArtist});
 const tabs = ['Songs', 'Offline', 'Albums', 'Artists', 'Playlists', 'Favorites', 'Genres', 'History'];
 const groupKeys = {Albums: 'album', Artists: 'artist', Genres: 'genre'};
 const nav = {Home: 'home', Search: 'search', Library: 'library_music', Queue: 'queue_music'};
@@ -45,15 +49,45 @@ let page = 'Home',
   revision = 0;
 let searchTimer, refreshTimer, refreshTop;
 
-function navigate(name, section, view, restore = false) {
+// Each visit has its own position, even when the same album appears twice
+// in history. Read scroll offsets only when leaving, never during a gesture.
+history.scrollRestoration = 'manual';
+const visits = [], sections = new Map();
+let entry = 0, depth = 0, restoring;
+function sectionKey(name, section) {
+  return name === 'Library' ? section : name;
+}
+function rememberPage() {
+  const position = restoring || {
+    top: main.scrollTop,
+    shelf: content.querySelector('.shelf')?.scrollLeft,
+    tabs: filters.querySelector('.tabs')?.scrollLeft,
+    depth
+  };
+  visits[entry] = position;
+  if (!detail) sections.set(sectionKey(page, tab), position);
+}
+
+function navigate(name, section, view, route) {
   clearTimeout(searchTimer);
   clearTimeout(refreshTimer);
-  if (!restore && (name !== page || view || detail || (section && section !== tab))) {
-    history.replaceState({page, tab, detail, query, sort}, '');
-    history.pushState({page: name, tab: section || tab, detail: view, query, sort}, '');
+  const nextTab = section || tab;
+  const push = !route && (name !== page || view || detail || nextTab !== tab);
+  if (route?.page || push) rememberPage();
+  if (push) {
+    history.replaceState({page, tab, detail, query, sort, entry}, '');
+    entry++;
+    visits.length = entry; // Discard the forward branch, just like pushState.
+    history.pushState({page: name, tab: nextTab, detail: view, query, sort, entry}, '');
+  } else if (route?.page) {
+    entry = route.entry ?? 0;
+    query = route.query;
+    sort = route.sort;
   }
+  restoring = route?.page ? visits[entry] : push && !view ? sections.get(sectionKey(name, nextTab)) : undefined;
+  depth = restoring?.depth || 0;
   page = name;
-  if (section) tab = section;
+  tab = nextTab;
   detail = view;
   main.scrollTop = 0;
   links.forEach((link, i) =>
@@ -61,7 +95,7 @@ function navigate(name, section, view, restore = false) {
   );
   $('#heading').replaceChildren(
     ...(detail ? [action('Back', 'arrow_back', () => history.back())] : []),
-    el('h1', '', player.offline && page !== 'Search' ? 'Offline' : (isArtistPage() ? 'Artist' : detail?.title || page))
+    el('h1', '', player.offline && page !== 'Search' ? 'Offline' : (isArtistPage() ? 'Artist' : detail?.filter?.album !== undefined ? 'Album' : detail?.title || page))
   );
   const tools = $('#tools');
   tools.replaceChildren();
@@ -76,7 +110,8 @@ function navigate(name, section, view, restore = false) {
     );
     chips.classList.add('tabs');
     filters.append(chips);
-    chips.querySelector('.selected').scrollIntoView({inline: 'nearest', block: 'nearest'});
+    if (restoring?.tabs !== undefined) chips.scrollLeft = restoring.tabs;
+    else chips.querySelector('.selected').scrollIntoView({inline: 'nearest', block: 'nearest'});
   }
   if (!detail && page === 'Search') searchBox();
   run(render);
@@ -84,9 +119,7 @@ function navigate(name, section, view, restore = false) {
 window.addEventListener('popstate', ({state: route}) => {
   if (!route) return;
   close();
-  query = route.query;
-  sort = route.sort;
-  navigate(route.page, route.tab, route.detail, true);
+  navigate(route.page, route.tab, route.detail, route);
 });
 
 function searchBox() {
@@ -95,11 +128,12 @@ function searchBox() {
   search.classList.add('search');
   filters.append(search);
   input.oninput = () => {
+    depth = 0;
     query.text = input.value.trim();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => run(render), 180);
   };
-  input.focus();
+  if (!restoring?.top) input.focus({preventScroll: true});
 }
 
 function filterDialog() {
@@ -158,6 +192,7 @@ function filterDialog() {
             else query[key] = value;
           }
           close();
+          depth = 0;
           run(render);
         },
         'primary'
@@ -211,14 +246,17 @@ function hero() {
 
 function groupCard(group, key, filter = {}) {
   const title = group.name || `Unknown ${key}`;
-  const card = button('', '', () => navigate(page, tab, {title, filter: {...filter, [key]: group.name}}), 'card ' + key);
-  card.append(cover(group.id, 448), info(title, `${group.count} song${group.count === 1 ? '' : 's'}`));
+  const card = button('', '', () => navigate(page, tab, {title, coverId: group.id, filter: {...filter, [key]: group.name}}), 'card ' + key);
+  const image = cover(group.id, 448);
+  if (key === 'artist' && group.name) image.dataset.artist = group.name;
+  card.append(image, info(title, `${group.count} song${group.count === 1 ? '' : 's'}`));
   return card;
 }
 
-function songRow(item, play, extra = [], options = () => menu(song(item.id))) {
+function songRow(item, play, extra = [], options = () => menu(song(item.id)), number) {
   const b = button('', '', play, 'track');
-  b.append(cover(item.id), info(item.title, [artist(item), item.album].filter(Boolean).join(' · ')));
+  if (number) b.append(el('span', 'album-number', String(number)), info(item.title, artist(item)));
+  else b.append(cover(item.id), info(item.title, [artist(item), item.album].filter(Boolean).join(' · ')));
   const node = el(
     'div',
     'song',
@@ -257,15 +295,37 @@ async function home(version) {
   );
 }
 
+function pageBanner(id, size) {
+  const banner = cover(id, size);
+  banner.classList.add('page-banner');
+  // Bake the soft layers once. Matching object-fit crops keep them aligned
+  // with the sharp photo through scrolling and screen rotation.
+  function soften(img) {
+    if (!banner.isConnected || img.tagName !== 'IMG') return;
+    banner.style.setProperty('--focus', img.naturalHeight > img.naturalWidth ? '5%' : '32%');
+    for (const radius of [2, 7]) {
+      const layer = el('canvas');
+      const scale = Math.min(1, 384 / Math.max(img.naturalWidth, img.naturalHeight));
+      layer.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      layer.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = layer.getContext('2d');
+      if (!ctx || !('filter' in ctx)) break;
+      ctx.drawImage(img, 0, 0, layer.width, layer.height);
+      ctx.filter = `blur(${radius}px)`;
+      ctx.drawImage(layer, 0, 0);
+      banner.append(layer);
+    }
+  }
+  banner.addEventListener('load', event => soften(event.target), true);
+  return {banner, soften};
+}
+
 function artistPage(name, id) {
-  const banner = cover(id, 800);
-  banner.classList.add('artist-banner');
-  const portrait = cover(id, 448);
-  portrait.classList.add('artist-portrait');
+  const {banner, soften} = pageBanner(id, 1280);
   const credits = el('div', 'artist-credits');
-  const bio = el('p', 'artist-bio', 'Loading biography…');
-  const page = el('section', 'artist-page',
-    el('div', 'artist-hero', banner, portrait, el('h2', '', name)), bio, credits);
+  const bio = el('p', 'artist-bio', loading('Loading biography…'));
+  const page = el('section', 'banner-page artist-page',
+    el('div', 'page-hero', banner, el('h2', '', name)), bio, credits);
   function link(label, href) {
     const anchor = el('a', '', label);
     anchor.href = href;
@@ -273,19 +333,25 @@ function artistPage(name, id) {
     anchor.rel = 'noopener noreferrer';
     credits.append(anchor);
   }
-  function photo(target, url) {
+  function photo(url, fallback) {
     if (!url) return;
     const img = el('img');
     img.referrerPolicy = 'no-referrer';
     img.alt = '';
-    img.onload = () => target.replaceChildren(img);
+    img.onload = () => {
+      if (!page.isConnected) return;
+      banner.replaceChildren(img);
+      soften(img);
+    };
+    if (fallback) img.onerror = () => photo(fallback);
     img.src = url;
   }
   link('Last.fm', 'https://www.last.fm/music/' + encodeURIComponent(name));
   call('online', {kind: 'artist', name}).catch(() => ({})).then(data => {
     if (!page.isConnected) return;
-    photo(portrait, data.portrait || data.photo || data.banner);
-    photo(banner, data.banner || data.concert || data.photo || data.portrait);
+    const background = data.concert || data.banner || data.photo || data.portrait;
+    const full = background?.replace('/i/u/770x0/', '/i/u/_/');
+    photo(full, full !== background ? background : undefined);
     if (data.bio) {
       // Decode character references only. Remote markup never enters the page.
       const decoder = el('textarea');
@@ -311,6 +377,17 @@ function artistPage(name, id) {
     }
   });
   return page;
+}
+
+function viewArtist(item) {
+  const open = name => {
+    close();
+    $('#now-playing').close();
+    navigate('Library', 'Artists', {title: name, filter: {artist: name}});
+  };
+  const names = item.artists?.length ? item.artists : [item.artist];
+  if (names.length === 1) return open(names[0]);
+  panel('Choose artist', ...names.map(name => button(name, 'person', () => open(name))));
 }
 
 function isArtistPage() {
@@ -363,6 +440,87 @@ function batchActions(getIds) {
     action('Add all to queue', 'queue_music', async () => enqueue(await getIds()))
   );
 }
+function albumHeader({items, total, duration}, actions) {
+  const first = items[0];
+  const artists = new Set(items.map(artist).filter(Boolean));
+  const name = first.albumartist || first.album_artist ||
+    (artists.size > 1 ? 'Various artists' : artist(first));
+  const year = String(first.date || first.year || '').match(/\b\d{4}\b/)?.[0];
+  const minutes = Math.round(duration / 60000);
+  const length = minutes >= 60 ? [Math.floor(minutes / 60) + ' hr', minutes % 60 && minutes % 60 + ' min']
+    .filter(Boolean).join(' ') : minutes ? minutes + ' min' : duration ? time(duration) : '';
+  const facts = [year, total.toLocaleString() + (total === 1 ? ' song' : ' songs'), length];
+  const credited = items.find(item => item.artist === name);
+  const credit = name && (credited || items.some(item => item.artists?.includes(name)))
+    ? button(name, '', () => viewArtist(credited || {artist: name}), 'album-credit')
+    : el('p', 'album-credit', name || 'Unknown artist');
+  const {banner} = pageBanner(detail.coverId || first.id, 1600);
+  actions.classList.add('album-actions');
+  return el('section', 'banner-page album-page',
+    el('div', 'page-hero album-hero', banner, el('h2', '', detail.title)),
+    el('div', 'album-details',
+      el('div', '', credit, el('p', 'album-facts', facts.filter(Boolean).join(' · '))), actions));
+}
+
+async function albumLibrary(version) {
+  const filter = detail.filter;
+  const load = offset => call('search', {...filter, sort: 'tracknumber', offset, limit: 2000});
+  const result = await load(0);
+  if (version !== revision) return;
+  const {items, total} = result;
+  if (!items.length) return content.replaceChildren(empty('No songs found for this album.'));
+
+  // A complete album can be grouped by disc without changing the server's
+  // track order within each disc. Keep paged collections in server order.
+  const disc = item => parseInt(item.discnumber, 10) || 1;
+  const complete = items.length === total;
+  const multiDisc = complete && new Set(items.map(disc)).size > 1;
+  if (multiDisc) items.sort((a, b) => disc(a) - disc(b));
+  const actions = batchActions(() => ids(items.slice(0, 2000)));
+  const list = el('div', 'songs album-tracks');
+  const more = button('Load more', 'expand_more', append);
+  let offset = 0, currentDisc, discTrack = 0;
+  async function append() {
+    const end = offset + (offset ? 80 : Math.max(80, depth));
+    while (items.length < Math.min(end, total)) {
+      more.disabled = true;
+      try {
+        const next = await whileLoading(more, load(offset));
+        if (version !== revision) return;
+        if (!next.items.length) {
+          more.hidden = true;
+          return;
+        }
+        items.push(...next.items);
+      } finally {
+        more.disabled = false;
+      }
+    }
+    for (const item of items.slice(offset, end)) {
+      catalog.set(item.id, item);
+      if (multiDisc && currentDisc !== disc(item)) {
+        currentDisc = disc(item);
+        discTrack = 0;
+        list.append(el('h3', '', 'Disc ' + currentDisc));
+      }
+      const start = offset++;
+      discTrack++;
+      const number = parseInt(item.tracknumber, 10) || discTrack;
+      list.append(songRow(item, async () => {
+        const rest = complete ? items.slice(start) : (await load(start)).items;
+        if (rest[0]?.id !== item.id) return call('select', item.id);
+        return call('playList', ids(rest));
+      }, [], undefined, number));
+    }
+    depth = offset;
+    more.hidden = offset >= total;
+  }
+  await append();
+  if (version !== revision) return;
+  content.replaceChildren(albumHeader(result, actions), list, more);
+  if (!complete) actions.after(el('small', '', 'First 2,000 songs'));
+}
+
 const sorts = {
   title: 'Title',
   artist: 'Artist',
@@ -376,16 +534,15 @@ const sorts = {
 };
 async function results(version) {
   const by = !detail && page === 'Library' && groupKeys[tab];
-  const order = detail?.filter?.album !== undefined ? 'tracknumber' : sort;
   const params = by
     ? {by}
     : {
         ...(detail?.filter || (page === 'Search' ? query : tab === 'Favorites' ? {favorite: true} : {})),
-        sort: order.replace(/^-/, ''),
-        desc: order.startsWith('-')
+        sort: sort.replace(/^-/, ''),
+        desc: sort.startsWith('-')
       };
   const load = (offset, limit) => call(by ? 'groups' : 'search', {...params, offset, limit});
-  const result = await load(0, 80);
+  const result = await load(0, Math.max(80, depth));
   if (revision !== version) return;
   const list = el('div', by ? 'grid' : 'songs');
   const append = (items) => {
@@ -406,6 +563,12 @@ async function results(version) {
     }
   };
   append(result.items);
+  while (version === revision && list.childElementCount < Math.min(depth, result.total)) {
+    const next = await load(list.childElementCount, depth - list.childElementCount);
+    if (version !== revision) return;
+    if (!next.items.length) break;
+    append(next.items);
+  }
   const toolbar = row();
   toolbar.classList.add('toolbar');
   if (!by && result.total) {
@@ -419,9 +582,10 @@ async function results(version) {
       `${result.total.toLocaleString()} ${by ? tab.toLowerCase() : result.total === 1 ? 'song' : 'songs'}`
     )
   );
-  if (!by && detail?.filter?.album === undefined)
+  if (!by)
     toolbar.append(
       choice('Sort', sorts, sort, (key) => {
+        depth = 0;
         sort = key;
         return render();
       })
@@ -431,15 +595,16 @@ async function results(version) {
   const more = button('Load more', 'expand_more', async () => {
     more.disabled = true;
     try {
-      const next = await load(list.childElementCount, 80);
+      const next = await whileLoading(more, load(list.childElementCount, 80));
       if (version !== revision) return;
       append(next.items);
+      depth = list.childElementCount;
       more.hidden = list.childElementCount >= next.total || !next.items.length;
     } finally {
       more.disabled = false;
     }
   });
-  more.hidden = result.total <= result.items.length;
+  more.hidden = result.total <= list.childElementCount;
   content.replaceChildren(toolbar, list, more);
   if (!result.total) content.append(empty('No matches found'));
   if (page === 'Search' && query.text === '69') {
@@ -542,10 +707,15 @@ async function ordered(version) {
   const toolbar = row();
   toolbar.classList.add('toolbar');
   const entries = list.ids;
+  const suggestions = queue ? list.autoIds || [] : [];
   const playable = entries.filter((id) => catalog.has(id));
   if (queue) {
     if (state().id) content.replaceChildren(el('h3', '', 'Now playing'), tracks([song(state().id)]));
     else content.replaceChildren();
+    const auto = button('Auto Queue', 'auto_awesome', () => call('autoQueue', !list.autoQueue));
+    auto.setAttribute('aria-pressed', String(!!list.autoQueue));
+    auto.title = 'Continue with a mix of frequent listens and less-played songs';
+    toolbar.append(auto);
     content.append(el('h2', '', 'Up next'));
     if (entries.length)
       toolbar.append(
@@ -569,7 +739,8 @@ async function ordered(version) {
   }
   const rows = el('div', 'songs');
   content.append(toolbar, rows);
-  if (!entries.length) content.append(empty(queue ? 'The queue is empty' : 'No songs in this playlist'));
+  if (!entries.length && !suggestions.length)
+    content.append(empty(queue ? 'The queue is empty' : 'No songs in this playlist'));
   async function edit(from, to) {
     if (queue) return to === undefined ? call('remove', from) : call('queueMove', {from, to});
     const latest = await call('playlist', list.id);
@@ -602,13 +773,20 @@ async function ordered(version) {
   }
   let offset = 0;
   function more() {
-    const batch = entries.slice(offset, offset + 100);
+    const batch = entries.slice(offset, offset ? offset + 100 : Math.max(100, depth));
     batch.forEach((id) => append(id, offset++));
+    depth = offset;
     loadMore.hidden = offset >= entries.length;
-    return hydrate(queue ? [state().id, ...batch] : batch, version);
+    return hydrate(queue ? [state().id, ...batch, ...suggestions] : batch, version);
   }
   const loadMore = button('Load more', 'expand_more', more);
   content.append(loadMore);
+  if (queue && list.autoQueue) {
+    const label = entries.length ? 'After your queue' : 'Picked for you';
+    content.append(el('h3', 'auto-heading', label),
+      el('p', 'offline-note', 'Frequent listens mixed with less-played songs from your library.'),
+      el('div', 'songs', ...suggestions.map(id => songRow(song(id), () => call('select', id)))));
+  }
   await more();
 }
 
@@ -661,6 +839,17 @@ async function offlineLibrary(version) {
 
 async function render() {
   const version = ++revision;
+  const pending = renderPage(version);
+  if (player.ready || player.offline) await whileLoading(content, pending, 'Loading…', () => version === revision);
+  else await pending;
+  if (revision !== version || !restoring) return;
+  const shelf = content.querySelector('.shelf');
+  if (shelf && restoring.shelf !== undefined) shelf.scrollLeft = restoring.shelf;
+  main.scrollTop = restoring.top;
+  restoring = undefined;
+}
+
+async function renderPage(version) {
   refreshTop = undefined;
   if (player.offline || (!detail && page === 'Library' && tab === 'Offline') || (!player.ready && disconnected))
     return offlineLibrary(version);
@@ -695,13 +884,16 @@ async function render() {
       more
     );
     function append() {
-      const batch = items.slice(list.childElementCount, list.childElementCount + 100);
+      const start = list.childElementCount;
+      const batch = items.slice(start, start ? start + 100 : Math.max(100, depth));
       for (const {id} of batch) list.append(songRow(song(id), () => call('select', id)));
+      depth = list.childElementCount;
       more.hidden = list.childElementCount >= items.length;
       return hydrate(ids(batch), version);
     }
     return append();
   }
+  if (detail?.filter?.album !== undefined) return albumLibrary(version);
   if (isArtistPage()) return artistLibrary(version);
   await results(version);
 }
@@ -734,10 +926,12 @@ async function menu(item) {
   panel(
     title,
     rating,
-    ...(item.artist ? [button('View artist', 'person', done(() => {
+    ...(item.album ? [button('View album', 'album', done(() => {
       $('#now-playing').close();
-      navigate('Library', 'Artists', {title: item.artist, filter: {artist: item.artist}});
+      navigate('Library', 'Albums', {title: item.album, filter: {album: item.album}});
     }))] : []),
+    ...(item.artist ? [button(item.artists?.length > 1 ? 'View artists' : 'View artist',
+      'person', () => viewArtist(item))] : []),
     button(
       profile.favorite ? 'Remove from favorites' : 'Add to favorites',
       profile.favorite ? 'favorite' : 'favorite_border',
@@ -819,7 +1013,7 @@ on('disconnect', () => {
   if (disconnected || player.offline) return;
   disconnected = true;
   $('#connection').hidden = false;
-  $('#connection').textContent = 'Reconnecting…';
+  $('#connection').replaceChildren(loadingShape(), 'Reconnecting…');
   refresh();
 });
 on('ready', () => {
@@ -851,5 +1045,23 @@ $('#login form').onsubmit = (event) => {
   $('#login').close();
 };
 navigate('Home', undefined, undefined, true);
-if ('serviceWorker' in navigator)
-  navigator.serviceWorker.register('/sw.js').catch(() => notify('Offline shell unavailable'));
+if ('serviceWorker' in navigator) {
+  const workers = navigator.serviceWorker;
+  if (workers.controller) {
+    workers.addEventListener('controllerchange', () => {
+      notify('Update ready. Reload to use the new client.');
+    }, {once: true});
+  }
+  workers.register('/sw.js').catch(() => notify('Offline shell unavailable'));
+  workers.addEventListener('message', ({source, data}) => {
+    if (source === workers.controller && data?.type === 'client-updated')
+      notify('Plastic Tree updated to ' + data.version);
+  });
+  function checkUpdate() {
+    if (document.hidden) return;
+    document.removeEventListener('visibilitychange', checkUpdate);
+    workers.controller?.postMessage('check-client-update');
+  }
+  if (document.hidden) document.addEventListener('visibilitychange', checkUpdate);
+  else checkUpdate();
+}

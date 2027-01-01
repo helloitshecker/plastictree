@@ -9,7 +9,6 @@ function link(label, url) {
 }
 
 export async function integrations(body) {
-  body.textContent = 'Loading…';
   body.classList.add('panel', 'integrations');
   const connected = () => body.isConnected && body.closest('dialog').open;
   const note = text => el('small', '', text);

@@ -4,12 +4,59 @@
 #include <QDirIterator>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QtConcurrentRun>
 #include <taglib/fileref.h>
 #include <taglib/tpropertymap.h>
 
 namespace {
+// Structured credits take precedence over punctuation in a display name.
+QStringList artistCredits(const TagLib::PropertyMap &props) {
+    const auto artists = props.value("ARTISTS");
+    const auto display = props.value("ARTIST");
+    QStringList names;
+    auto add = [&](QString name) {
+        name = name.trimmed();
+        if (!name.isEmpty() && !names.contains(name, Qt::CaseInsensitive)) names.append(name);
+    };
+    const auto &values = artists.size() > 1 ? artists : display;
+    if (values.size() > 1) {
+        for (const auto &value : values) add(QString::fromStdString(value.to8Bit(true)).left(512));
+        return names;
+    }
+    QString text;
+    if (!display.isEmpty()) text = QString::fromStdString(display.front().to8Bit(true)).left(512).trimmed();
+    static const QRegularExpression feature(
+        R"(\s+[\[(]?(?:feat(?:uring)?|ft)\.?\s+)", QRegularExpression::CaseInsensitiveOption);
+    // Some taggers put just the primary act in ARTISTS and the entire credit
+    // in ARTIST. Preserve that act (including punctuation) and parse the rest.
+    if (!artists.isEmpty()) {
+        const auto lead = QString::fromStdString(artists.front().to8Bit(true)).left(512).trimmed();
+        static const QRegularExpression separator(R"(^(?:[,;]\s*|\s+(?:&|x|vs\.?|/)\s+))",
+                                                  QRegularExpression::CaseInsensitiveOption);
+        if (!lead.isEmpty() && (text.isEmpty() || text.startsWith(lead, Qt::CaseInsensitive))) {
+            const auto rest = text.mid(lead.size());
+            if (rest.isEmpty()) return {lead};
+            const auto join = separator.match(rest);
+            if (join.hasMatch() || feature.match(rest).capturedStart() == 0) {
+                add(lead);
+                text = rest.mid(join.capturedLength());
+            }
+        }
+    }
+    // Keep AC/DC, R&B, "Tyler, The Creator" and "& The …" bands intact.
+    static const QRegularExpression joins(
+        R"(\s*;\s*|,\s+(?!(?:the\s|jr\.?\b|sr\.?\b))|\s+(?:&(?!\s+the\s)|x|vs\.?|/)\s+)",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = feature.match(text);
+    if (match.hasMatch() && match.captured().contains('(') && text.endsWith(')')) text.chop(1);
+    if (match.hasMatch() && match.captured().contains('[') && text.endsWith(']')) text.chop(1);
+    for (const auto &part : text.split(feature))
+        for (const auto &name : part.split(joins)) add(name);
+    return names;
+}
+
 QJsonObject readTags(const QString &path) {
 #ifdef Q_OS_WIN
     TagLib::FileRef file(path.toStdWString().c_str());
@@ -25,6 +72,10 @@ QJsonObject readTags(const QString &path) {
         if (!values.isEmpty())
             tags[QString(key).toLower()] = QString::fromStdString(values.front().to8Bit(true)).left(512);
     }
+    const auto names = artistCredits(props);
+    tags["artists"] = QJsonArray::fromStringList(names);
+    if (!names.isEmpty() && (props.value("ARTIST").size() > 1 || !tags.contains("artist")))
+        tags["artist"] = names.join(", ");
     if (auto audio = file.audioProperties()) {
         tags["duration"] = audio->lengthInMilliseconds();
         tags["bitrate"] = audio->bitrate();
@@ -34,6 +85,12 @@ QJsonObject readTags(const QString &path) {
     return tags;
 }
 } // namespace
+
+bool Track::hasArtist(const QString &name) const {
+    for (const auto &artist : tags["artists"].toArray())
+        if (artist.toString().compare(name, Qt::CaseInsensitive) == 0) return true;
+    return false;
+}
 
 void Player::scan() {
     if (scanner.isRunning()) return;
@@ -65,8 +122,10 @@ void Player::scan() {
                 if (updated.contains(id)) continue;
                 const auto modified = entry.lastModified().toMSecsSinceEpoch();
                 auto cached = cache.value(id).toObject();
-                if (cached["modified"].toInteger() != modified || cached["size"].toInteger() != entry.size())
-                    cached = {{"modified", modified}, {"size", entry.size()}, {"tags", readTags(path)}};
+                if (cached["modified"].toInteger() != modified || cached["size"].toInteger() != entry.size() ||
+                    cached["creditVersion"].toInt() != 1)
+                    cached = {{"modified", modified}, {"size", entry.size()},
+                              {"creditVersion", 1}, {"tags", readTags(path)}};
                 updated[id] = cached;
                 list.append(
                     {id, path, entry.completeBaseName(), cached["tags"].toObject(), modified, entry.size()});
@@ -114,7 +173,7 @@ QJsonObject Player::browse(const QJsonObject &options, bool group) const {
         const auto row = describe(track);
         bool match = true;
         for (const auto &key : keys)
-            if (options.contains(key) &&
+            if (options.contains(key) && !(key == "artist" && track.hasArtist(options[key].toString())) &&
                 row[key].toString().compare(options[key].toString(), Qt::CaseInsensitive))
                 match = false;
         if (!match ||
@@ -133,12 +192,18 @@ QJsonObject Player::browse(const QJsonObject &options, bool group) const {
         }
         duration += row["duration"].toInteger();
         if (group) {
-            auto name = row[field].toString();
-            auto &item = groups[name];
-            item["name"] = name;
-            if (!item.contains("id")) item["id"] = track.id;
-            item["count"] = item["count"].toInt() + 1;
-            item["duration"] = item["duration"].toInteger() + row["duration"].toInteger();
+            auto names = field == "artist" ? row["artists"].toArray() : QJsonArray{};
+            if (names.isEmpty()) names.append(row[field].toString());
+            for (const auto &value : names) {
+                const auto name = value.toString();
+                auto &item = groups[field == "artist" ? name.toCaseFolded() : name];
+                if (!item.contains("id")) {
+                    item["name"] = name;
+                    item["id"] = track.id;
+                }
+                item["count"] = item["count"].toInt() + 1;
+                item["duration"] = item["duration"].toInteger() + row["duration"].toInteger();
+            }
         } else
             rows.append(row);
     }

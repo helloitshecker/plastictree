@@ -19,7 +19,6 @@ function apply({id, palette, hue}) {
   }
   for (const [key, value] of Object.entries(palette)) root.style.setProperty(`--${key}`, value);
   root.style.setProperty('--sky-turn', `${hue - 300}deg`);
-  document.querySelector('meta[name=theme-color]').content = palette.surface;
   document.dispatchEvent(new Event('themechange'));
 }
 

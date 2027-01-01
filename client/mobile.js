@@ -32,6 +32,35 @@ for (const type of ['touchend', 'touchcancel']) {
   }, {passive: true});
 }
 
+// Show contact immediately. Leave activation to the native click so scrolling,
+// cancelled touches and keyboard input retain the browser's normal behavior.
+const dragThreshold = 8;
+const passiveCapture = {capture: true, passive: true};
+let press;
+function releasePress() {
+  press?.button.classList.remove('touch-pressed');
+  press = undefined;
+}
+document.addEventListener('pointerdown', event => {
+  releasePress();
+  if (!event.isPrimary || event.pointerType !== 'touch') return;
+  const button = event.target.closest('button:enabled');
+  if (!button) return;
+  press = {button, id: event.pointerId, x: event.clientX, y: event.clientY};
+  button.classList.add('touch-pressed');
+}, passiveCapture);
+document.addEventListener('pointermove', event => {
+  if (press?.id !== event.pointerId) return;
+  if (Math.max(Math.abs(event.clientX - press.x), Math.abs(event.clientY - press.y)) >= dragThreshold)
+    releasePress();
+}, passiveCapture);
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  document.addEventListener(type, event => {
+    if (press?.id === event.pointerId) releasePress();
+  }, passiveCapture);
+}
+window.addEventListener('blur', releasePress);
+
 // Mobile browsers can require a playing media element before exposing system
 // controls. Use local silence for audio focus, never the server's music stream.
 function remoteSession() {
@@ -213,7 +242,8 @@ function clearDrag(motion) {
 // refresh rate. The release velocity is in CSS pixels per millisecond.
 function settle(motion, target, velocity, complete) {
   const offset = motion.position - target;
-  const speed = motion.horizontal ? 34 : 24;
+  // A committed skip waits for the outgoing cover, so give it a shorter exit.
+  const speed = motion.horizontal ? (target ? 56 : 38) : 30;
   const slope = speed * offset + 1000 * velocity;
   const started = performance.now();
   function step(now) {
@@ -266,10 +296,11 @@ export function playerGestures(surface, direction, verticalAction) {
 
   surface.addEventListener('pointermove', event => {
     if (start?.id !== event.pointerId) return;
-    if (!start.motion) {
+    const firstMove = !start.motion;
+    if (firstMove) {
       const dx = Math.abs(event.clientX - start.x);
       const dy = event.clientY - start.y;
-      if (Math.max(dx, Math.abs(dy)) < 10) return;
+      if (Math.max(dx, Math.abs(dy)) < dragThreshold) return;
       const horizontal = dx > Math.abs(dy) * 1.2;
       if (!horizontal && (opening ? -dy : dy) < dx * 1.2 &&
           !(motions.has(dialog) && Math.abs(dy) >= dx * 1.2)) return;
@@ -291,6 +322,8 @@ export function playerGestures(surface, direction, verticalAction) {
     }
     sample(event);
     const {motion} = start;
+    // Position the dialog before its first paint, even on a slow opening frame.
+    if (firstMove) return paintDrag(motion, start.position);
     if (!motion.frame) motion.frame = requestAnimationFrame(() => {
       motion.frame = 0;
       if (start?.motion === motion && motions.get(motion.node) === motion)
@@ -309,6 +342,8 @@ export function playerGestures(surface, direction, verticalAction) {
     if (!motion || motions.get(motion.node) !== motion) return;
     cancelAnimationFrame(motion.frame);
     const {node, horizontal, extent} = motion;
+    // Include any movement queued since the last animation frame.
+    if (released) paintDrag(motion, position);
     const distance = position - origin;
     const projected = distance + velocity * 100;
     const commit = released && Math.abs(distance) >= 18 &&

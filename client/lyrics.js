@@ -299,8 +299,10 @@ export function renderLyrics(body, {lines, text, source}, duration) {
   if (!rows.length) appendVocals(flow, [{text}]);
   if (source) flow.append(el('small', '', source));
   body.replaceChildren(flow);
-  body.scrollTop = 0;
-  let active;
+  // A late word-sync upgrade should open at the current line, without
+  // scrolling through all the earlier lyrics again.
+  if (!rows.length) body.scrollTo({top: 0, behavior: 'instant'});
+  let active, initial = true;
   return ms => {
     if (height !== body.clientHeight || width !== body.clientWidth) {
       height = body.clientHeight;
@@ -317,7 +319,8 @@ export function renderLyrics(body, {lines, text, source}, duration) {
     if (recenter && performance.now() >= followAfter) {
       body.classList.remove('browsing');
       const center = row ? row.node.offsetTop + row.node.offsetHeight / 2 : 0;
-      body.scrollTo({top: center - body.clientHeight * 0.44});
+      body.scrollTo({top: center - height * 0.44, behavior: initial ? 'instant' : 'auto'});
+      initial = false;
       recenter = false;
     }
     // Only one row drives scrolling. Other voices can start early or sustain

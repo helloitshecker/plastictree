@@ -1,6 +1,7 @@
 import {BrowserAudio} from './audio.js';
 import {downloads} from './downloads.js';
 import {setupOffline, reconnect} from './offline.js';
+import {ambience} from './ambience.js';
 import {motionArtwork} from './artwork.js';
 import {openSettings} from './settings.js';
 import {mediaControls, playerGestures} from './mobile.js';
@@ -8,6 +9,8 @@ import {onlineLyrics, localLyrics, renderLyrics, wordTimed} from './lyrics.js';
 import {
   $,
   el,
+  loading,
+  loadingShape,
   row,
   field,
   button,
@@ -29,12 +32,18 @@ import {
   close
 } from './ui.js';
 
-export function setupPlayer({navigate, menu, favorite}) {
+export function setupPlayer({navigate, menu, favorite, viewArtist}) {
   const nowPlaying = $('#now-playing');
   const footer = $('footer');
   // State and inspected metadata can arrive in either order during a skip.
   const track = () => player.snapshots.track?.id === state().id ? player.snapshots.track : {};
   const current = () => ({...song(state().id), ...track()});
+  const background = ambience(artwork);
+  function prefetch() {
+    const upNext = player.snapshots.queue;
+    background.prefetch(player.offline ? undefined : upNext?.ids[0] ?? upNext?.autoIds?.[0]);
+  }
+  on('queue', prefetch);
   const motion = motionArtwork(nowPlaying, current);
   let output = {},
     status = '',
@@ -128,6 +137,12 @@ export function setupPlayer({navigate, menu, favorite}) {
   function showOutput() {
     const pending = output.devices?.find(d => d.id === output.pending);
     const name = pending ? 'Preparing ' + pending.name : outputName() + (output.here && status ? ' · ' + status : '');
+    const busy = pending || (output.here && ['Loading…', 'Buffering…', 'Reconnecting…'].includes(status));
+    for (const control of [destination, expandedOutput]) {
+      const symbol = control.firstElementChild;
+      if (Boolean(busy) !== symbol.classList.contains('loading-shape'))
+        symbol.replaceWith(busy ? loadingShape() : icon('devices'));
+    }
     destination.title = 'Play on · ' + name;
     destination.setAttribute('aria-label', destination.title);
     destinationLabel.textContent = name;
@@ -185,6 +200,7 @@ export function setupPlayer({navigate, menu, favorite}) {
   const expandedLabel = el('span', 'output-name');
   const compactLabel = el('span', 'compact-output');
   const destination = action('Play on', 'devices', outputs);
+  const expandedOutput = button(expandedLabel, 'devices', outputs, 'output-button');
   const destinationLabel = el('span');
   destination.append(destinationLabel);
   destination.className = 'destination';
@@ -233,10 +249,13 @@ export function setupPlayer({navigate, menu, favorite}) {
       total = el('small');
     const line = el('div', 'timeline', elapsed, seek, total);
     let dragging = false;
+    function paintSeek() {
+      line.style.setProperty('--progress', (100 * seek.valueAsNumber / seek.max) + '%');
+    }
     seek.oninput = () => {
       dragging = true;
       elapsed.textContent = time(seek.value);
-      paint(seek);
+      paintSeek();
     };
     seek.onpointercancel = () => {
       dragging = false;
@@ -250,13 +269,13 @@ export function setupPlayer({navigate, menu, favorite}) {
           dragging = false;
         }
       });
-    function update(ms, s) {
+    function update(ms, s, buffered) {
+      line.style.setProperty('--buffered', buffered);
       if (dragging) return;
       seek.disabled = !s.seekable || !s.duration;
       seek.max = s.duration || 1;
       seek.value = ms;
-      paint(seek);
-      line.style.setProperty('--progress', seek.style.getPropertyValue('--progress'));
+      paintSeek();
       elapsed.textContent = time(ms);
       total.textContent = time(s.duration);
     }
@@ -356,7 +375,7 @@ export function setupPlayer({navigate, menu, favorite}) {
     const header = row();
     if (document.fullscreenEnabled) header.append(fullscreen);
     header.append(action('Close', 'close', () => nowPlaying.close()));
-    nowPlaying.replaceChildren(header, expanded);
+    nowPlaying.replaceChildren(header, expanded, background.node);
     nowPlaying.showModal();
     lyricsVisible = widePlayer.matches;
     renderExpanded();
@@ -387,10 +406,7 @@ export function setupPlayer({navigate, menu, favorite}) {
   }
   function trackInfo(item) {
     if (player.offline || !item.artist) return info(item.title, artist(item));
-    const link = button(item.artist, '', () => {
-      nowPlaying.close();
-      navigate('Library', 'Artists', {title: item.artist, filter: {artist: item.artist}});
-    }, 'artist-link');
+    const link = button(item.artist, '', () => viewArtist(item), 'artist-link');
     return info(item.title, link);
   }
   function renderExpanded() {
@@ -402,7 +418,6 @@ export function setupPlayer({navigate, menu, favorite}) {
     lyricBody = el('section', 'lyrics');
     lyricBody.setAttribute('aria-label', 'Lyrics');
     expanded.replaceChildren(
-      el('div', 'ambience', cover(item.id, size)),
       artwork,
       lyricBody,
       el(
@@ -418,7 +433,7 @@ export function setupPlayer({navigate, menu, favorite}) {
         full.transport,
         row(
           lyricToggle,
-          button(expandedLabel, 'devices', outputs, 'output-button'),
+          expandedOutput,
           ...(player.offline ? [] : [action('Playback tools', 'timer', tools)]),
           action('Settings', 'settings', preferences)
         )
@@ -431,7 +446,7 @@ export function setupPlayer({navigate, menu, favorite}) {
     stopLyrics();
     const id = state().id;
     const body = lyricBody;
-    body.replaceChildren(el('p', 'lyric-status', 'Loading…'));
+    body.replaceChildren(el('p', 'lyric-status', loading('Loading lyrics…')));
     body.scrollTop = 0;
     const request = (lyricRequest = new AbortController());
     const valid = () => nowPlaying.open && body.isConnected && state().id === id && !request.signal.aborted;
@@ -447,7 +462,7 @@ export function setupPlayer({navigate, menu, favorite}) {
       let previous = 0, lastUpdate = -Infinity;
       function update(now = performance.now()) {
         const playing = state().playing;
-        if ((timed && playing) || now - lastUpdate >= 150) {
+        if (!nowPlaying.classList.contains('dragging') && ((timed && playing) || now - lastUpdate >= 150)) {
           const ms = playbackPosition();
           // Periodic server snapshots can trail the extrapolated clock by a
           // few frames. Don't rewind the fill for jitter, but follow seeks.
@@ -472,7 +487,7 @@ export function setupPlayer({navigate, menu, favorite}) {
     const available = local.lines.length || local.text?.trim();
     if (available) show(local);
     if (wordTimed(local.lines)) return;
-    if (!available) body.replaceChildren(el('p', 'lyric-status', 'Looking for synced lyrics…'));
+    if (!available) body.replaceChildren(el('p', 'lyric-status', loading('Looking for synced lyrics…')));
     // Track inspection may still be in progress immediately after a skip.
     if (!track().format && !current().artist) {
       await new Promise(resolve => {
@@ -505,8 +520,10 @@ export function setupPlayer({navigate, menu, favorite}) {
   function progress() {
     const s = state();
     const ms = playbackPosition();
-    compact.update(ms, s);
-    if (nowPlaying.open) full.update(ms, s);
+    const end = output.here || s.offline ? audio.bufferedUntil(ms) : s.bufferedUntil;
+    const buffered = s.duration && end > ms ? Math.min(100, 100 * end / s.duration) + '%' : '0%';
+    compact.update(ms, s, buffered);
+    if (nowPlaying.open) full.update(ms, s, buffered);
   }
   setInterval(progress, 200);
   function setIcon(b, label, symbol, pressed) {
@@ -576,6 +593,8 @@ export function setupPlayer({navigate, menu, favorite}) {
     footer.hidden = !s.id;
     if (s.id !== lastId) {
       lastId = s.id;
+      background.update(s.id).catch(() => {});
+      prefetch();
       metadata();
       run(refreshProfile);
       if (nowPlaying.open && s.id) renderExpanded();

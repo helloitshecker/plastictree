@@ -1,4 +1,4 @@
-import {action, button, call, choice, el, field, icon, player, row, run, state, notify} from './ui.js';
+import {action, button, call, choice, el, field, icon, player, row, run, state, notify, loading, whileLoading} from './ui.js';
 import {downloads} from './downloads.js';
 import {integrations} from './integrations.js';
 import {reconnect} from './offline.js';
@@ -50,6 +50,46 @@ function select(label, key, options, parse = String) {
   return row(el('span', '', label), choice(label, options, state()[key], v => call(key, parse(v))));
 }
 
+function aboutMe(body) {
+  const note = `i made plastictree because apparently it's easier to write an entire music player than to find one i like.
+
+i've spent an unreasonable amount of time switching between music players, finding something i absolutely love about one and something i absolutely hate about the same one. at some point i just went fuck it, i'll make my own.
+
+so here we are.
+
+i love music. like, a lot. sometimes i'll sit through an entire album doing absolutely nothing, just staring at the artwork and reading the lyrics. i wanted to build something that made that experience a little more beautiful.
+
+also i wanted to listen to the music sitting on my laptop while lying in bed with my phone. that was a pretty big motivation too.
+
+plastictree is something i use myself, every single day. half the features exist because i was listening to music at 3 in the morning and thought "wouldn't it be cool if..."
+
+there's a good chance something is broken. there's an even better chance i'm aware of it and currently working on something completely unrelated because i found it more interesting.
+
+anyways, if you're using something i made to listen to something you love, that's a pretty fucking cool feeling for me.
+
+enjoy the music.`;
+
+  const links = el('p', 'about-links');
+  for (const [label, href] of [
+    ['github', 'https://github.com/helloitshecker'],
+    ['source code', 'https://github.com/helloitshecker/plastictree'],
+    ['website', 'https://iamhecker.dev']
+  ]) {
+    const link = el('a', '', label);
+    Object.assign(link, {href, target: '_blank', rel: 'noopener noreferrer'});
+    if (links.childElementCount) links.append(' · ');
+    links.append(link);
+  }
+  body.classList.add('about-me');
+  body.append(
+    el('h3', '', "hey, i'm hecker."),
+    ...note.split('\n\n').map(text => el('p', '', text)),
+    el('strong', '', '— hecker'),
+    links,
+    el('em', '', "and yes, it's a radiohead reference.")
+  );
+}
+
 export function openSettings({motion, outputs, tools, library}) {
   const dialog = el('dialog', 'settings-window');
   dialog.setAttribute('aria-label', 'Settings');
@@ -70,8 +110,9 @@ export function openSettings({motion, outputs, tools, library}) {
     ['Library', 'library_music', collection],
     ['Offline', 'headphones', saved],
     ['Accounts', 'person', integrations],
-    ['Tools', 'timer', playbackTools]
-  ].filter(([, , render]) => !offline || render === playback || render === saved);
+    ['Tools', 'timer', playbackTools],
+    ['About Me', 'forest', aboutMe]
+  ].filter(([, , render]) => !offline || [playback, saved, aboutMe].includes(render));
   const links = pages.map(([name, symbol], index) => {
     const link = button(name, symbol, () => show(index));
     link.onkeydown = event => {
@@ -92,7 +133,9 @@ export function openSettings({motion, outputs, tools, library}) {
     pane.replaceChildren(body);
     pane.scrollTop = 0;
     try {
-      await render(body);
+      const pending = render(body);
+      if (!body.childElementCount) await whileLoading(body, pending, 'Loading…');
+      else await pending;
     } catch (error) {
       body.append(el('small', '', error.message), button('Try again', 'refresh', () => show(index)));
     }
@@ -154,12 +197,12 @@ export function openSettings({motion, outputs, tools, library}) {
     }
     body.append(tiles, group('Music library', button('Rescan library', 'refresh', async () => {
       await call('rescan');
-      notify('Scanning library…');
+      notify(loading('Scanning library…'));
     })));
   }
 
   async function saved(body) {
-    const summary = el('small', '', 'Checking storage…');
+    const summary = el('small', '', loading('Checking storage…'));
     body.append(group('On this device', summary, button('Offline library', 'library_music', () => {
       dismiss();
       library();

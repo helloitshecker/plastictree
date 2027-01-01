@@ -31,6 +31,8 @@ export class ReadAhead {
 
   get active() { return this.#anchor !== undefined; }
 
+  get bufferedUntil() { return this.active ? this.#cursor : 0; }
+
   get position() {
     if (!this.#state) return null;
     return Math.round((this.#context.currentTime - (this.#anchor ?? this.#clock)) * 1000 * this.#state.rate);

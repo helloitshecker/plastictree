@@ -18,6 +18,7 @@ struct Track {
     QString id, path, title;
     QJsonObject tags;
     qint64 modified = 0, size = 0;
+    bool hasArtist(const QString &name) const;
     bool operator==(const Track &) const = default;
 };
 
@@ -75,6 +76,7 @@ class Player : public QObject {
     QJsonObject trackSettings(QString trackId) const;
     void loadCollection();
     bool saveCollection();
+    void fillAutoQueue();
     void recordPlayback();
     void resetListening();
     void updateGain();
@@ -122,7 +124,9 @@ class Player : public QObject {
     QList<QString> queueHistory;
     QList<QString> shuffleBag;
     QHash<QString, int> indices;
-    QJsonArray queue;
+    QJsonArray queue, suggestions;
+    bool autoQueue = false;
+    int mixSlot = 0;
     QString deviceName;
 };
 

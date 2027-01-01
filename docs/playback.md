@@ -24,7 +24,7 @@ await call('loop', null);
 await call('sleep', 30 * 60);
 ```
 
-The `state` event includes `id`, `index` (-1 for empty), `playing`, `status` (`Playing`, `Paused`, `Stopped`), `position`, `duration`, `seekable`, `shuffle`, `repeat`, `stopAfterQueue`, `loopStart`/`loopEnd` (-1 when disabled), `sleepAtEnd`, `sleepDeadline` (Unix ms or 0) and the audio fields below. It is broadcast on changes and at `progressMs` intervals while playing. Progress can temporarily be zero during loading.
+The `state` event includes `id`, `index` (-1 for empty), `playing`, `status` (`Playing`, `Paused`, `Stopped`), `position`, `duration`, `seekable`, `shuffle`, `repeat`, `stopAfterQueue`, `autoQueue`, `loopStart`/`loopEnd` (-1 when disabled), `sleepAtEnd`, `sleepDeadline` (Unix ms or 0) and the audio fields below. It is broadcast on changes and at `progressMs` intervals while playing. Progress can temporarily be zero during loading.
 
 ```js
 const slider = document.querySelector('input[type=range]');
@@ -77,7 +77,7 @@ Meter frames are decoded audio before device volume, up to about 20 updates/sec.
 
 ## Upcoming queue
 
-`queue` returns `{type:"queue",ids:[...]}` and is broadcast on every edit. IDs may repeat. Indices are zero-based in the latest `ids` snapshot, excluding the current track. Capacity: 2000 tracks. Invalid batches fail before modifying the queue.
+`queue` returns `{type:"queue",ids:[...],autoQueue:false,autoIds:[]}` and is broadcast on every edit. IDs may repeat. Indices are zero-based in the latest `ids` snapshot, excluding the current track. Capacity: 2000 tracks. Invalid batches fail before modifying the queue.
 
 | Command | Value |
 | --- | --- |
@@ -86,8 +86,9 @@ Meter frames are decoded audio before device volume, up to about 20 updates/sec.
 | `queueMove` | `{from,to}`; `to` is the final index. |
 | `remove`, `jump` | Queue index. Remove one, or consume through the index and play it. |
 | `clear`, `queueShuffle` | No value. Empty or randomly permute pending entries. |
-| `playList` | Nonempty ID array. Start first, replace queue with the rest, enable `stopAfterQueue`. For saved playlists use `playPlaylist`. |
-| `stopAfterQueue` | Boolean. When true, stop instead of continuing into the library when the queue runs out. This setting persists; set it back to false to resume library playback. |
+| `playList` | Nonempty ID array. Start first, replace queue with the rest, enable `stopAfterQueue` unless Auto Queue is active. For saved playlists use `playPlaylist`. |
+| `autoQueue` | Boolean. Continue after manual entries with a personalized mix. Turning this on disables `stopAfterQueue`. |
+| `stopAfterQueue` | Boolean. When true, turn off Auto Queue and stop instead of continuing into the library when the queue runs out. This setting persists; set it back to false to resume library playback. |
 
 ```js
 const {items} = await call('search', {album: 'Example', sort: 'tracknumber'});
@@ -96,7 +97,9 @@ const {ids} = await call('queue');
 if (ids.length > 1) await call('queueMove', {from: ids.length - 1, to: 0});
 ```
 
-At natural end the server checks end-of-track sleep, A–B, repeat-one, queued tracks, stop-after-queue, then shuffle or library order. `repeat: "all"` wraps library order, not a consumed queue. See [playlists](library.md) to retain a reusable list.
+Enable **Auto Queue** on the Queue page to keep up to five suggestions in `autoIds`. These follow your manual queue and stay separate from edits, saved playlists and the 2,000-track limit. The server alternates two discovery picks with one frequent listen using play counts, avoids recent repeats, and favors changes of artist. With no listening history it starts from random picks. The preference follows session persistence. Suggestions are regenerated on restart.
+
+At natural end the server checks end-of-track sleep, A–B, repeat-one, queued tracks, Auto Queue, stop-after-queue, then shuffle or library order. `repeat: "all"` wraps library order, not a consumed queue. See [playlists](library.md) to retain a reusable list.
 
 ## Desktop
 

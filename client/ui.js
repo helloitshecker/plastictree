@@ -16,7 +16,7 @@ export const time = (ms) => {
 let timeout;
 export function notify(text) {
   const toast = $('#toast');
-  toast.textContent = text;
+  toast.replaceChildren(text);
   toast.showPopover();
   clearTimeout(timeout);
   timeout = setTimeout(() => toast.hidePopover(), 3000);
@@ -35,6 +35,41 @@ export function el(tag, className = '', ...children) {
   node.className = className;
   node.append(...children);
   return node;
+}
+
+// Keep a static shape in browsers without SVG path animation.
+export function loadingShape() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 40 40');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.classList.add('loading-shape');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', 'M20 2 Q38 2 38 20 Q38 38 20 38 Q2 38 2 20 Q2 2 20 2Z');
+  svg.append(path);
+  return svg;
+}
+
+export function loading(label) {
+  const status = el('span', 'loading-status', loadingShape(), label);
+  status.setAttribute('role', 'status');
+  return status;
+}
+
+// Don't flash a loader for cache hits. Each request owns its indicator so a
+// stale response cannot dismiss a newer request's progress.
+export async function whileLoading(target, promise, label, current) {
+  let indicator;
+  const timer = setTimeout(() => {
+    if (!target.isConnected || (current && !current())) return;
+    indicator = label ? loading(label) : loadingShape();
+    target.append(indicator);
+  }, 180);
+  try {
+    return await promise;
+  } finally {
+    clearTimeout(timer);
+    indicator?.remove();
+  }
 }
 
 export function icon(name) {
@@ -235,6 +270,17 @@ const observer = new IntersectionObserver(
   {rootMargin: '180px'}
 );
 
+async function coverSource(target, id, size) {
+  const name = target.dataset.artist;
+  if (name) {
+    const {image} = await call('online', {kind: 'portrait', name}).catch(() => ({}));
+    if (image) return image;
+    if (!target.isConnected) return;
+  }
+  const {jpeg} = await artwork(id, size);
+  if (jpeg) return 'data:image/jpeg;base64,' + jpeg;
+}
+
 function pump() {
   while (waiting.size && active < 4) {
     const [target, id] = waiting.entries().next().value;
@@ -243,12 +289,12 @@ function pump() {
     if (!target.isConnected) continue;
     const size = Number(target.dataset.size);
     active++;
-    artwork(id, size)
-      .then(({jpeg}) => {
-        if (jpeg && target.isConnected) {
+    whileLoading(target, coverSource(target, id, size))
+      .then(src => {
+        if (src && target.isConnected) {
           const img = el('img');
           img.alt = '';
-          img.src = 'data:image/jpeg;base64,' + jpeg;
+          img.src = src;
           target.querySelector('svg')?.replaceWith(img);
         }
       })

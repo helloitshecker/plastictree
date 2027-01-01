@@ -1,15 +1,26 @@
-const cacheName = 'plastictree-shell-v23';
+const version = 'v41';
+const cacheName = 'plastictree-shell-' + version;
+const updateNotice = '/.client-updated';
 const shell = [
   '/', '/index.html', '/app.js', '/audio.js', '/ahead.js', '/style.css', '/app.webmanifest',
   '/icon.svg', '/icon-192.png', '/icon-512.png', '/jokes.json',
   '/plastictree.js', '/ui.js', '/player.js', '/mobile.js', '/GoogleSansFlex.ttf',
   '/icons/material.svg', '/icons/night.svg', '/lyrics.js', '/artwork.js',
   '/theme.js', '/theme-worker.js', '/material-color.js', '/integrations.js', '/settings.js',
-  '/downloads.js', '/offline.js'
+  '/ambience.js', '/ambience-worker.js', '/downloads.js', '/offline.js'
 ];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(shell)));
+  event.waitUntil((async () => {
+    const cache = await caches.open(cacheName);
+    await cache.addAll(shell);
+    if (self.registration.active) {
+      await cache.put(updateNotice, new Response(version));
+      // Serve the complete new shell on the next navigation even if another
+      // player tab stays open. Never force a reload during playback.
+      await self.skipWaiting();
+    }
+  })());
 });
 
 self.addEventListener('activate', event => {
@@ -18,6 +29,15 @@ self.addEventListener('activate', event => {
       if (name.startsWith('plastictree-shell-') && name !== cacheName) await caches.delete(name);
     }
     await self.clients.claim();
+  })());
+});
+
+// Consume the notice once, when a visible page is running this shell.
+self.addEventListener('message', event => {
+  if (event.data !== 'check-client-update') return;
+  event.waitUntil((async () => {
+    const cache = await caches.open(cacheName);
+    if (await cache.delete(updateNotice)) event.source.postMessage({type: 'client-updated', version});
   })());
 });
 

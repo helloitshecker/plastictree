@@ -3,6 +3,8 @@
 #include <QJsonDocument>
 #include <QRandomGenerator>
 #include <QSaveFile>
+#include <QSet>
+#include <cmath>
 #include <QUuid>
 #include <stdexcept>
 
@@ -76,6 +78,60 @@ void Player::recordPlayback() {
     if (count) emit message({{"type", "collectionChanged"}, {"section", "history"}, {"id", id()}});
 }
 
+namespace {
+// Weighted reservoir sampling lets the next pick use new song features later
+// without changing the transport, saved queue or client protocol.
+double recommendationWeight(int plays, bool familiar) {
+    if (familiar) return double(plays) * plays;
+    return 1.0 / std::sqrt(1.0 + plays);
+}
+} // namespace
+
+void Player::fillAutoQueue() {
+    if (!autoQueue || tracks.size() < 2) {
+        suggestions = {};
+        return;
+    }
+    QSet<QString> excluded{id()};
+    for (const auto &item : queue) excluded.insert(item.toString());
+    // Keep the preview stable across manual edits and avoid recent skips.
+    const int recent = qMin(20, int(tracks.size() / 3));
+    for (const auto &key : queueHistory.last(qMin(qsizetype(recent), queueHistory.size())))
+        excluded.insert(key);
+    for (int i = suggestions.size() - 1; i >= 0; --i) {
+        const auto key = suggestions[i].toString();
+        if (excluded.contains(key) || !indices.contains(key)) suggestions.removeAt(i);
+        else excluded.insert(key);
+    }
+
+    auto *rng = QRandomGenerator::global();
+    const auto profiles = collection["profiles"].toObject();
+    while (suggestions.size() < 5 && excluded.size() < tracks.size()) {
+        const bool familiar = mixSlot == 1;
+        const auto previous = suggestions.isEmpty() ? (queue.isEmpty() ? id() : queue.last().toString())
+                                                     : suggestions.last().toString();
+        const auto artist = tracks.at(indices.value(previous)).tags["artists"].toArray().first().toString();
+        QString pick;
+        double total = 0;
+        int candidates = 0;
+        for (const auto &track : tracks) {
+            if (excluded.contains(track.id)) continue;
+            const int plays = profiles[track.id].toObject()["plays"].toInt();
+            double weight = recommendationWeight(plays, familiar);
+            if (!artist.isEmpty() && track.hasArtist(artist)) weight *= .15;
+            total += weight;
+            ++candidates;
+            // A library with no listening history starts with uniform picks.
+            if (total ? rng->generateDouble() * total < weight : rng->bounded(candidates) == 0)
+                pick = track.id;
+        }
+        if (pick.isEmpty()) break;
+        suggestions.append(pick);
+        excluded.insert(pick);
+        mixSlot = (mixSlot + 1) % 3;
+    }
+}
+
 QJsonObject Player::editQueue(QString cmd, QJsonValue value) {
     auto valid = [this](int i) { return i >= 0 && i < queue.size(); };
     if (cmd == "clear") {
@@ -120,10 +176,11 @@ QJsonObject Player::editQueue(QString cmd, QJsonValue value) {
             for (auto item : ids) queue.append(item);
         }
         if (cmd == "playList") {
-            stopAfterQueue = true;
+            stopAfterQueue = !autoQueue;
             select(indices.value(queue.takeAt(0).toString()));
         }
     }
+    if (autoQueue) fillAutoQueue();
     emit queueChanged();
     return {};
 }

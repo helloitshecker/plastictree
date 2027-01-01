@@ -52,6 +52,15 @@ export class BrowserAudio {
     return this.#ahead?.active ? this.#ahead.position : null;
   }
 
+  // Media time in milliseconds. Originals are complete blobs before canplay.
+  bufferedUntil(position) {
+    if (this.#file?.ready && this.#file.id === this.#state.id) return this.#state.duration;
+    if (this.#ahead?.active) return this.#ahead.bufferedUntil;
+    if (!this.#sources.size || this.#state.fading) return 0;
+    const queued = Math.max(...this.#next) - this.#context.currentTime;
+    return queued > 0 ? position + queued * 1000 * this.#state.rate : 0;
+  }
+
   // Call inside a user gesture, before requesting browser output.
   async unlock() {
     if (!this.#context) {

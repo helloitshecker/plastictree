@@ -464,7 +464,8 @@ void serve(Player &player, const QJsonObject &config) {
     if (!config["clientDir"].toString().isEmpty()) root = config["clientDir"].toString();
     Integrations integrations(player, config["dataDir"].toString());
     Hub hub{player, qEnvironmentVariable("PLASTICTREE_TOKEN", config["token"].toString()),
-            QDir(root).canonicalPath(), 0, qBound(1, config["maxClients"].toInt(64), 1024), {}, integrations};
+            QDir(root).canonicalPath(), 0, qBound(1, config["maxClients"].toInt(64), 1024), {}, integrations,
+            OnlineMedia(config["dataDir"].toString())};
     hub.timeout.setSingleShot(true);
     QObject::connect(&hub.timeout, &QTimer::timeout, [&hub] {
         if (auto *target = hub.devices.value(hub.pending)) target->expire();

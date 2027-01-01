@@ -267,6 +267,50 @@ def test(root):
         else:
             raise TimeoutError("release browser output")
         assert not request(listener, "state")["playing"]
+        # A collaboration belongs to each artist, while the original credit
+        # remains available to the player and existing exact filters.
+        credit = "The Weeknd, JENNIE & Lily Rose Depp"
+        for i, name in enumerate([credit, "JENNIE (feat. AC/DC)", "King Gizzard & The Lizard Wizard",
+                                  "Tyler, The Creator x JENNIE", "Guest; guest"]):
+            extra = ["-metadata", "artists=The Weeknd"] if i == 0 else []
+            subprocess.run(ffmpeg + ["anullsrc", "-t", "0.2", "-metadata", "artist=" + name,
+                                     *extra, root / f"test-{i}.flac"], check=True)
+        send(listener, "rescan")
+        receive(listener, "scan", lambda e: not e["running"] and e["count"] == 7)
+        groups = request(listener, "groups", {"by": "artist"})["items"]
+        counts = {group["name"]: group["count"] for group in groups}
+        assert credit not in counts and counts["JENNIE"] == 3 and counts["Guest"] == 1
+        assert counts["King Gizzard & The Lizard Wizard"] == counts["Tyler, The Creator"] == 1
+        assert counts["AC/DC"] == 1
+        song = request(listener, "search", {"artist": "lily rose depp"})["items"][0]
+        assert song["artist"] == credit and song["artists"] == ["The Weeknd", "JENNIE", "Lily Rose Depp"]
+        assert request(listener, "search", {"artist": credit})["total"] == 1
+
+        request(listener, "clear")
+        current = request(listener, "state")["id"]
+        assert not request(listener, "queue")["autoQueue"]
+        request(listener, "autoQueue", True)
+        mix = request(listener, "queue")["autoIds"]
+        assert len(set(mix)) == 5 and current not in mix
+        request(listener, "enqueue", mix[-1])
+        queue = request(listener, "queue")
+        assert queue["ids"] == [mix[-1]] and mix[-1] not in queue["autoIds"]
+        request(listener, "autoQueue", False)
+        queue = request(listener, "queue")
+        assert queue["ids"] == [mix[-1]] and not queue["autoIds"]
+        request(listener, "autoQueue", True)
+        request(listener, "playList", [a, b])
+        assert not request(listener, "state")["stopAfterQueue"]
+        request(listener, "next")
+        assert request(listener, "state")["id"] == b
+        first_pick = request(listener, "queue")["autoIds"][0]
+        request(listener, "next")
+        assert request(listener, "state")["id"] == first_pick
+        assert first_pick not in request(listener, "queue")["autoIds"]
+        request(listener, "previous")
+        assert request(listener, "state")["id"] == b
+        request(listener, "stopAfterQueue", True)
+        assert not request(listener, "queue")["autoQueue"]
         listener.close()
     finally:
         server.terminate()

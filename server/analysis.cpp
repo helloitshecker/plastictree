@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QJsonDocument>
 #include <QMetaMethod>
+#include <QSaveFile>
 #include <QtEndian>
 #include <QRegularExpression>
 #include <QtConcurrentRun>
@@ -56,9 +57,27 @@ QJsonObject lyrics(QString id, QString text) {
     return {{"type", "lyrics"}, {"id", id}, {"text", text}, {"lines", items}};
 }
 
-QJsonObject analyzeFile(const Track &track, QString cmd, QString ffmpeg, QString ffprobe, int size) {
+QJsonObject analyzeFile(const Track &track, QString cmd, QString ffmpeg, QString ffprobe, int size,
+                        const QString &dataDir) {
     auto path = track.path;
     auto id = track.id;
+    // Persist just the album grid and banner sizes. Track IDs are server-generated
+    // path hashes, so replacing artwork overwrites the same cached rendition.
+    QString cachedCover;
+    if (cmd == "art" && (size == 448 || size == 1600) && !dataDir.isEmpty()) {
+        const auto dir = dataDir + "/album-covers";
+        cachedCover = dir + "/" + id + "-" + QString::number(size) + ".jpg";
+        QFile cached(cachedCover);
+        if (cached.open(QIODevice::ReadOnly)) {
+            const auto saved = QFileInfo(cached).lastModified().toMSecsSinceEpoch();
+            auto source = QFileInfo(path).dir();
+            auto modified = qMax(track.modified, QFileInfo(source.path()).lastModified().toMSecsSinceEpoch());
+            for (auto name : {"cover.jpg", "folder.jpg", "cover.png", "folder.png", "cover.jpeg"})
+                modified = qMax(modified, QFileInfo(source.filePath(name)).lastModified().toMSecsSinceEpoch());
+            if (saved >= modified && cached.size() > 0 && cached.size() <= 8 * 1024 * 1024)
+                return {{"type", "art"}, {"id", id}, {"jpeg", QString::fromLatin1(cached.readAll().toBase64())}};
+        }
+    }
     if (cmd == "lyrics") {
         auto base = QFileInfo(path).absolutePath() + "/" + QFileInfo(path).completeBaseName();
         for (auto suffix : {".ttml", ".lrc", ".txt"}) {
@@ -136,6 +155,10 @@ QJsonObject analyzeFile(const Track &track, QString cmd, QString ffmpeg, QString
                      "1", "-vf", QString("scale=%1:%1:force_original_aspect_ratio=decrease").arg(size), "-f",
                      "image2pipe", "-c:v", "mjpeg", "pipe:1"});
     if (bytes.isEmpty()) return failure("Artwork decoding failed");
+    if (!cachedCover.isEmpty() && QDir().mkpath(QFileInfo(cachedCover).absolutePath())) {
+        QSaveFile file(cachedCover);
+        if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size()) file.commit();
+    }
     return {{"type", "art"}, {"id", id}, {"jpeg", QString::fromLatin1(bytes.toBase64())}};
 }
 } // namespace
@@ -164,7 +187,7 @@ void Player::analyze(QJsonObject request, std::function<void(QJsonObject)> reply
         reply(result);
     });
     watcher->setFuture(QtConcurrent::run(analyzeFile, track, cmd, config["ffmpeg"].toString("ffmpeg"),
-                                         config["ffprobe"].toString("ffprobe"), size));
+                                         config["ffprobe"].toString("ffprobe"), size, config["dataDir"].toString()));
 }
 
 void Player::readAhead(int stream, qint64 start, bool opus, std::function<void(QByteArray)> reply) {

@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QMediaDevices>
 #include <QMediaMetaData>
+#include <QMediaTimeRange>
 #include <QRandomGenerator>
 #include <QSaveFile>
 #include <QUuid>
@@ -23,6 +24,7 @@ Player::Player(QJsonObject settings) : config(settings) {
     repeat = session["repeat"].toString(config["repeat"].toString("off"));
     shuffle = session["shuffle"].toBool(config["shuffle"].toBool());
     queue = session["queue"].toArray();
+    autoQueue = session["autoQueue"].toBool();
     stopAfterQueue = session["stopAfterQueue"].toBool();
     crossfade = qBound(0, session["crossfade"].toInt(config["crossfade"].toInt()), 12000);
     media->setAudioOutput(output.get());
@@ -79,7 +81,6 @@ Player::Player(QJsonObject settings) : config(settings) {
         int next = indices.value(previous, 0);
         for (int i = queue.size() - 1; i >= 0; --i)
             if (!indices.contains(queue[i].toString())) queue.removeAt(i);
-        emit queueChanged();
         if (tracks.isEmpty()) {
             buffered = false;
             index = -1;
@@ -98,6 +99,8 @@ Player::Player(QJsonObject settings) : config(settings) {
             select(next, !initialized && config["autoplay"].toBool(),
                    !initialized && previous == tracks[next].id ? session["position"].toInteger() : 0);
         }
+        fillAutoQueue();
+        emit queueChanged();
         initialized = true;
         emit libraryChanged();
         emit message({{"type", "scan"}, {"count", tracks.size()}, {"running", false}});
@@ -184,7 +187,7 @@ void Player::transition() {
         return;
     auto remaining = media->duration() - media->position();
     if (remaining < 100 || remaining > crossfade) return;
-    if (queue.isEmpty() &&
+    if (queue.isEmpty() && suggestions.isEmpty() &&
         (stopAfterQueue || tracks.size() < 2 || (index + 1 == tracks.size() && !shuffle && repeat != "all")))
         return;
     if (!queue.isEmpty() && queue.first().toString() == id()) return;
@@ -226,6 +229,18 @@ void Player::save() {
 
 QJsonObject Player::state() const {
     const auto track = tracks.value(index);
+    const auto position = media->position();
+    qint64 bufferedUntil = 0;
+    if (!receiver) {
+        const auto ranges = media->bufferedTimeRange();
+        // Qt's FFmpeg backend can omit ranges for seekable local files.
+        // Like a downloaded browser blob, the whole file is available.
+        if (ranges.isEmpty() && media->source().isLocalFile() && media->isSeekable())
+            bufferedUntil = media->duration();
+        for (const auto &range : ranges.intervals()) {
+            if (range.contains(position)) bufferedUntil = range.end();
+        }
+    }
     return {{"type", "state"},
             {"id", track.id},
             {"fileVersion", QString::number(track.modified) + ":" + QString::number(track.size)},
@@ -234,7 +249,8 @@ QJsonObject Player::state() const {
             {"status", playing()                                             ? "Playing"
                        : media->playbackState() == QMediaPlayer::PausedState ? "Paused"
                                                                              : "Stopped"},
-            {"position", media->position()},
+            {"position", position},
+            {"bufferedUntil", bufferedUntil},
             {"duration", media->duration()},
             {"seekable", media->isSeekable()},
             {"volume", volume},
@@ -250,6 +266,7 @@ QJsonObject Player::state() const {
             {"sleepDeadline", sleepDeadline},
             {"sleepAtEnd", sleepAtEnd},
             {"stopAfterQueue", stopAfterQueue},
+            {"autoQueue", autoQueue},
             {"loopStart", loopStart},
             {"loopEnd", loopEnd},
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
@@ -279,7 +296,7 @@ bool Player::setDevice(QString name) {
 }
 
 QJsonObject Player::upcoming() const {
-    return {{"type", "queue"}, {"ids", queue}};
+    return {{"type", "queue"}, {"ids", queue}, {"autoQueue", autoQueue}, {"autoIds", suggestions}};
 }
 
 QJsonObject Player::library() const {
@@ -291,6 +308,11 @@ QJsonObject Player::library() const {
 QJsonObject Player::metadata() const {
     auto result = info;
     result["type"] = "track";
+    if (index >= 0) {
+        const auto tags = tracks.value(index).tags;
+        result["artists"] = tags["artists"];
+        if (tags.contains("artist")) result["artist"] = tags["artist"];
+    }
     result["id"] = id();
     result["art"] = !cover.isEmpty();
     return result;
@@ -314,6 +336,11 @@ void Player::select(int i, bool play, qint64 position) {
         inspect();
     } else
         seek(position);
+    if (autoQueue) {
+        const auto before = suggestions;
+        fillAutoQueue();
+        if (before != suggestions) emit queueChanged();
+    }
     if (play) media->play();
     emit changed();
 }
@@ -356,11 +383,16 @@ void Player::advance(int direction, bool automatic) {
         queue.prepend(id());
         next = indices.value(queueHistory.takeLast());
         emit queueChanged();
-    } else if (direction > 0 && !queue.isEmpty()) {
+    } else if (direction > 0 && (!queue.isEmpty() || !suggestions.isEmpty())) {
         if (queueHistory.size() >= 2000) queueHistory.removeFirst();
         queueHistory.append(id());
-        next = indices.value(queue.takeAt(0).toString());
-        emit queueChanged();
+        if (queue.isEmpty()) {
+            // select() removes the new current track and tops up the mix.
+            next = indices.value(suggestions.first().toString());
+        } else {
+            next = indices.value(queue.takeAt(0).toString());
+            emit queueChanged();
+        }
     } else if (automatic && stopAfterQueue) {
         stop();
         return;
@@ -431,9 +463,20 @@ QJsonObject Player::command(const QJsonObject &r) {
     } else if (cmd == "normalization" && QJsonArray{"off", "track", "album"}.contains(value)) {
         normalization = value.toString();
         updateGain();
-    } else if (cmd == "stopAfterQueue" && value.isBool())
+    } else if (cmd == "autoQueue" && value.isBool()) {
+        autoQueue = value.toBool();
+        if (autoQueue) stopAfterQueue = false;
+        mixSlot = 0;
+        fillAutoQueue();
+        emit queueChanged();
+    } else if (cmd == "stopAfterQueue" && value.isBool()) {
         stopAfterQueue = value.toBool();
-    else if (cmd == "sleep" && (value == "end" || (value.toInt(-1) >= 0 && value.toInt() <= 86400))) {
+        if (stopAfterQueue && autoQueue) {
+            autoQueue = false;
+            fillAutoQueue();
+            emit queueChanged();
+        }
+    } else if (cmd == "sleep" && (value == "end" || (value.toInt(-1) >= 0 && value.toInt() <= 86400))) {
         sleep.stop();
         sleepAtEnd = value == "end";
         int ms = value.toInt() * 1000;

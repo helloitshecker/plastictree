@@ -1,5 +1,8 @@
 #include "online.h"
 #include "player.h"
+#include <QCryptographicHash>
+#include <QDir>
+#include <QSaveFile>
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QRegularExpression>
@@ -76,11 +79,39 @@ void OnlineMedia::get(QUrl url, Bytes reply, bool video) {
     });
 }
 
-// Only resolve catalog artists. No client-supplied URL is ever fetched.
-void OnlineMedia::artist(const QString &name, Reply reply) {
+// Cache the small list photo independently of the full artist page. Only
+// server-resolved provider URLs reach get(), never a URL supplied by a peer.
+void OnlineMedia::portrait(const QString &name, Reply reply) {
+    const auto key = QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex();
+    const auto path = portraits + "/" + QString::fromLatin1(key);
+    auto send = [reply](const QByteArray &bytes) {
+        const auto mime = bytes.startsWith("RIFF") ? "webp" : bytes.startsWith("\x89PNG") ? "png" : "jpeg";
+        const auto image = bytes.isEmpty() ? QString() :
+            QStringLiteral("data:image/%1;base64,%2").arg(mime, QString::fromLatin1(bytes.toBase64()));
+        reply({{"type", "online"}, {"image", image}});
+    };
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly)) return send(file.read(1024 * 1024));
+    artist(name, [this, path, send](QJsonObject info) {
+        auto url = info["portrait"].toString();
+        if (url.isEmpty()) url = info["photo"].toString();
+        if (url.isEmpty()) return send({});
+        get(QUrl(url), [this, path, send](QByteArray bytes) {
+            if (!bytes.startsWith("\xff\xd8\xff") && !bytes.startsWith("\x89PNG\r\n\x1a\n") &&
+                !(bytes.startsWith("RIFF") && bytes.mid(8, 4) == "WEBP")) return send({});
+            if (QDir().mkpath(portraits)) {
+                QSaveFile stored(path);
+                if (stored.open(QIODevice::WriteOnly) && stored.write(bytes) == bytes.size()) stored.commit();
+            }
+            send(bytes);
+        });
+    }, true);
+}
+
+void OnlineMedia::artist(const QString &name, Reply reply, bool portraitOnly) {
     const auto encoded = QUrl::toPercentEncoding(name);
     const auto profile = "https://www.last.fm/music/" + QString::fromLatin1(encoded);
-    get(QUrl(profile), [this, name, profile, reply](QByteArray bytes) {
+    get(QUrl(profile), [this, name, profile, reply, portraitOnly](QByteArray bytes) {
         QJsonObject result{{"type", "online"}, {"profile", profile}};
         const auto html = QString::fromUtf8(bytes);
         static const QRegularExpression image(R"(https://lastfm\.freetls\.fastly\.net/i/u/[^/"' ]+/([a-fA-F0-9]{32})\.(jpg|png|webp))");
@@ -92,38 +123,45 @@ void OnlineMedia::artist(const QString &name, Reply reply) {
             return "https://lastfm.freetls.fastly.net/i/u/770x0/" + match.captured(1) + "." + match.captured(2);
         };
         result["portrait"] = photo(portrait);
-        result["banner"] = photo(banner);
+        if (portraitOnly && !result["portrait"].toString().isEmpty()) return reply(result);
+        const auto background = photo(banner);
+        if (background != result["portrait"].toString()) result["banner"] = background;
         static const QRegularExpression wiki(R"(<div[^>]*class=["'][^"']*wiki-content[^"']*["'][^>]*>(.*?)</div>)",
                                              QRegularExpression::DotMatchesEverythingOption);
         static const QRegularExpression tags("<[^>]*>");
         auto bio = wiki.match(html).captured(1).remove(tags).simplified();
         if (bio.endsWith("Read more")) bio.chop(9);
         if (bio.size() > 40) result["bio"] = bio.left(6000);
-        if (!result["bio"].toString().isEmpty() && !result["portrait"].toString().isEmpty())
+        if (!result["bio"].toString().isEmpty() && !result["banner"].toString().isEmpty() &&
+            !result["portrait"].toString().isEmpty())
             return reply(result);
-        wikipedia(name, result, reply);
+        wikipedia(name, result, reply, portraitOnly);
     });
 }
 
-void OnlineMedia::wikipedia(const QString &name, QJsonObject result, Reply reply, bool band) {
+void OnlineMedia::wikipedia(const QString &name, QJsonObject result, Reply reply, bool portraitOnly, bool band) {
     const auto title = name + (band ? " (band)" : "");
     const auto path = QUrl::toPercentEncoding(QString(title).replace(' ', '_'));
     const auto url = QUrl::fromEncoded("https://en.wikipedia.org/api/rest_v1/page/summary/" + path);
-    get(url, [this, name, result, reply, band, path](QByteArray bytes) mutable {
+    get(url, [this, name, result, reply, portraitOnly, band, path](QByteArray bytes) mutable {
         const auto data = QJsonDocument::fromJson(bytes).object();
         static const QRegularExpression music(
             R"(\b(band|musician|singer|songwriter|composer|rapper|vocalist|guitarist|pianist|DJ|duo|orchestra|music(al)? (group|artist|project|producer)|record producer|hip hop group)\b)",
             QRegularExpression::CaseInsensitiveOption);
         const auto text = data["extract"].toString();
         if (data["type"] != "standard" || !music.match(data["description"].toString() + " " + text.left(180)).hasMatch()) {
-            if (!band && !bytes.isEmpty()) return wikipedia(name, result, reply, true);
+            if (!band && !bytes.isEmpty()) return wikipedia(name, result, reply, portraitOnly, true);
+            return reply(result);
+        }
+        if (portraitOnly) {
+            result["photo"] = wikiPhoto(QUrl(data["thumbnail"].toObject()["source"].toString()));
             return reply(result);
         }
         result["wiki"] = "https://en.wikipedia.org/wiki/" + QString::fromLatin1(path);
         result["summary"] = text.left(6000);
         const auto original = wikiPhoto(QUrl(data["originalimage"].toObject()["source"].toString()));
         result["photo"] = original;
-        if (!result["banner"].toString().isEmpty() || !result["portrait"].toString().isEmpty())
+        if (!result["banner"].toString().isEmpty())
             return reply(result);
 
         // Only use gallery photos whose captions identify the artist performing.
@@ -131,20 +169,29 @@ void OnlineMedia::wikipedia(const QString &name, QJsonObject result, Reply reply
         const auto gallery = QUrl::fromEncoded("https://en.wikipedia.org/api/rest_v1/page/media-list/" + path);
         get(gallery, [result, reply, name, data](QByteArray bytes) mutable {
             const auto items = QJsonDocument::fromJson(bytes).object()["items"].toArray();
+            const auto thumb = wikiPhoto(QUrl(data["thumbnail"].toObject()["source"].toString()));
+            const auto surname = name.section(' ', -1);
             for (const auto &entry : items) {
                 const auto item = entry.toObject();
                 const auto caption = item["caption"].toObject()["text"].toString();
-                if (item["type"] != "image" || item["leadImage"].toBool() ||
-                    !caption.startsWith(name + " performing ", Qt::CaseInsensitive)) continue;
+                if (item["type"] != "image" || item["leadImage"].toBool()) continue;
+                const auto title = item["title"].toString().replace('_', ' ');
+                // Captions often use just a surname. Require the full artist
+                // name in the file title before accepting that shorter form.
+                if (!caption.startsWith(name + " performing ", Qt::CaseInsensitive) &&
+                    !(title.contains(name, Qt::CaseInsensitive) &&
+                      caption.startsWith(surname + " performing ", Qt::CaseInsensitive))) continue;
                 const auto sources = item["srcset"].toArray();
                 if (sources.isEmpty()) continue;
-                const auto url = wikiPhoto(QUrl(sources.last().toObject()["src"].toString()));
+                auto url = wikiPhoto(QUrl(sources.last().toObject()["src"].toString()));
                 if (url.isEmpty()) continue;
+                static const QRegularExpression width(R"(/\d+px-)");
+                if (url.contains("/thumb/")) url.replace(width, "/1920px-");
                 result["concert"] = url;
-                const auto thumb = wikiPhoto(QUrl(data["thumbnail"].toObject()["source"].toString()));
-                if (!thumb.isEmpty()) result["photo"] = thumb;
-                break;
+                if (!title.contains("cropped", Qt::CaseInsensitive)) break;
             }
+            if (!thumb.isEmpty() && !result["concert"].toString().isEmpty() &&
+                result["portrait"].toString().isEmpty()) result["photo"] = thumb;
             reply(result);
         });
     });
@@ -153,11 +200,12 @@ void OnlineMedia::wikipedia(const QString &name, QJsonObject result, Reply reply
 void OnlineMedia::lookup(const Player &player, const QJsonObject &options, Reply reply) {
     const auto id = player.id();
     const auto kind = options["kind"].toString();
-    if (kind == "artist") {
+    if (kind == "artist" || kind == "portrait") {
         const auto name = options["name"].toString();
         if (!name.trimmed().isEmpty() && name.size() <= 240 && name != "." && name != "..") {
             for (const auto &track : player.tracks)
-                if (track.tags["artist"].toString() == name) return artist(name, reply);
+                if (track.hasArtist(name))
+                    return kind == "portrait" ? portrait(name, reply) : artist(name, reply);
         }
         return reply({{"type", "error"}, {"message", "Unknown artist"}});
     }
