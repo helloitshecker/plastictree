@@ -1,7 +1,12 @@
 param([Parameter(Mandatory)][string]$Exe)
-$path = (Resolve-Path -LiteralPath $Exe).Path
+$ErrorActionPreference = 'Stop'
+$file = Get-Item -LiteralPath $Exe
+if ($file.PSIsContainer -or $file.Extension -ne '.exe') {
+    throw 'Provide the path to plastictreed.exe.'
+}
+$path = $file.FullName
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-$action = New-ScheduledTaskAction -Execute $path -Argument '--background' -WorkingDirectory (Split-Path $path)
+$action = New-ScheduledTaskAction -Execute $path -Argument '--background' -WorkingDirectory $file.DirectoryName
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `

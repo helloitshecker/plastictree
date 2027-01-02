@@ -5,7 +5,8 @@
 #include <winrt/Windows.Media.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include "player.h"
-#include <QCoreApplication>
+#include <QUrl>
+#include <mutex>
 
 using namespace winrt::Windows::Media;
 using namespace winrt::Windows::Foundation;
@@ -16,10 +17,39 @@ winrt::hstring text(const QString &value) {
     return winrt::hstring(value.toStdWString());
 }
 
+// Member destruction runs in reverse order: revoke callbacks and release
+// the controls before destroying the HWND and uninitializing this thread.
+struct Apartment {
+    HRESULT result = RoInitialize(RO_INIT_MULTITHREADED);
+    Apartment() {
+        if (result != RPC_E_CHANGED_MODE) winrt::check_hresult(result);
+    }
+    ~Apartment() {
+        if (SUCCEEDED(result)) RoUninitialize();
+    }
+};
+
+struct Window {
+    HWND handle = CreateWindowExW(0, L"STATIC", L"Plastic Tree", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr,
+                                  GetModuleHandleW(nullptr), nullptr);
+    Window() {
+        if (!handle) winrt::throw_last_error();
+    }
+    ~Window() { DestroyWindow(handle); }
+};
+
+// WinRT callbacks may still be running on another thread after revocation.
+// Serialize posting with shutdown and let Qt drop pending calls on destruction.
+struct Dispatch {
+    std::mutex mutex;
+    QObject *receiver = nullptr;
+};
+
 struct Desktop : QObject {
     Player &player;
-    HWND window = CreateWindowExW(0, L"STATIC", L"Plastic Tree", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr,
-                                  GetModuleHandleW(nullptr), nullptr);
+    Apartment apartment;
+    Window window;
+    std::shared_ptr<Dispatch> dispatch = std::make_shared<Dispatch>();
     SystemMediaTransportControls controls{nullptr};
     SystemMediaTransportControls::ButtonPressed_revoker buttons;
     SystemMediaTransportControls::PlaybackPositionChangeRequested_revoker position;
@@ -27,25 +57,36 @@ struct Desktop : QObject {
     SystemMediaTransportControls::ShuffleEnabledChangeRequested_revoker shuffle;
     SystemMediaTransportControls::AutoRepeatModeChangeRequested_revoker repeat;
 
-    explicit Desktop(Player &p) : QObject(&p), player(p) {}
+    explicit Desktop(Player &p) : player(p) { dispatch->receiver = this; }
     ~Desktop() override {
-        if (window) DestroyWindow(window);
+        {
+            std::lock_guard lock(dispatch->mutex);
+            dispatch->receiver = nullptr;
+        }
+        if (controls) {
+            try {
+                controls.IsEnabled(false);
+            } catch (winrt::hresult_error const &) {
+                // The shell may already be shutting down.
+            }
+        }
     }
 
     void start() {
         auto factory = winrt::get_activation_factory<SystemMediaTransportControls,
                                                      ISystemMediaTransportControlsInterop>();
-        winrt::check_hresult(factory->GetForWindow(window, winrt::guid_of<SystemMediaTransportControls>(),
+        winrt::check_hresult(factory->GetForWindow(window.handle, winrt::guid_of<SystemMediaTransportControls>(),
                                                    winrt::put_abi(controls)));
-        controls.IsEnabled(true);
         controls.IsPlayEnabled(true);
         controls.IsPauseEnabled(true);
         controls.IsStopEnabled(true);
         controls.IsNextEnabled(true);
         controls.IsPreviousEnabled(true);
-        auto send = [p = &player](QString cmd, QJsonValue value = {}) {
+        auto send = [gate = dispatch, p = &player](QString cmd, QJsonValue value = {}) {
+            std::lock_guard lock(gate->mutex);
+            if (!gate->receiver) return;
             QMetaObject::invokeMethod(
-                p, [=] { p->command({{"cmd", cmd}, {"value", value}}); }, Qt::QueuedConnection);
+                gate->receiver, [=] { p->command({{"cmd", cmd}, {"value", value}}); }, Qt::QueuedConnection);
         };
         buttons = controls.ButtonPressed(winrt::auto_revoke, [send](auto, auto args) {
             using Button = SystemMediaTransportControlsButton;
@@ -87,6 +128,9 @@ struct Desktop : QObject {
         update(true);
     }
     void update(bool metadata) try {
+        const bool loaded = player.index >= 0;
+        controls.IsEnabled(loaded);
+        if (!loaded) return;
         controls.PlaybackStatus(player.playing() ? MediaPlaybackStatus::Playing
                                 : player.media->playbackState() == QMediaPlayer::PausedState
                                     ? MediaPlaybackStatus::Paused
@@ -99,9 +143,12 @@ struct Desktop : QObject {
         SystemMediaTransportControlsTimelineProperties timeline;
         timeline.StartTime(TimeSpan{0});
         timeline.MinSeekTime(TimeSpan{0});
-        timeline.EndTime(TimeSpan{player.media->duration() * 10000});
+        // During a source change Qt may still report the previous position.
+        const auto duration = qMax<qint64>(0, player.media->duration());
+        const auto positionMs = qBound<qint64>(0, player.media->position(), duration);
+        timeline.EndTime(TimeSpan{duration * 10000});
         timeline.MaxSeekTime(timeline.EndTime());
-        timeline.Position(TimeSpan{player.media->position() * 10000});
+        timeline.Position(TimeSpan{positionMs * 10000});
         controls.UpdateTimelineProperties(timeline);
         if (metadata) {
             auto display = controls.DisplayUpdater();
@@ -111,8 +158,15 @@ struct Desktop : QObject {
             music.Title(text(player.info["title"].toString()));
             music.Artist(text(player.info["artist"].toString()));
             music.AlbumTitle(text(player.info["album"].toString()));
-            if (!player.artUrl().isEmpty())
-                display.Thumbnail(RandomAccessStreamReference::CreateFromUri(Uri(text(player.artUrl()))));
+            const auto url = player.artUrl();
+            if (!url.isEmpty()) {
+                try {
+                    auto uri = Uri(text(QUrl(url).toString(QUrl::FullyEncoded)));
+                    display.Thumbnail(RandomAccessStreamReference::CreateFromUri(uri));
+                } catch (winrt::hresult_error const &e) {
+                    qWarning() << "SMTC thumbnail:" << QString::fromWCharArray(e.message().c_str());
+                }
+            }
             display.Update();
         }
     } catch (winrt::hresult_error const &e) {
@@ -121,10 +175,11 @@ struct Desktop : QObject {
 };
 } // namespace
 
-void setupDesktop(Player &player) try {
-    auto hr = RoInitialize(RO_INIT_MULTITHREADED);
-    if (hr != RPC_E_CHANGED_MODE) winrt::check_hresult(hr);
-    (new Desktop(player))->start();
+std::unique_ptr<QObject> setupDesktop(Player &player) try {
+    auto desktop = std::make_unique<Desktop>(player);
+    desktop->start();
+    return desktop;
 } catch (winrt::hresult_error const &e) {
     qWarning() << "SMTC unavailable:" << QString::fromWCharArray(e.message().c_str());
+    return {};
 }

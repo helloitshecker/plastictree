@@ -1,6 +1,7 @@
 #include "player.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QStandardPaths>
@@ -45,6 +46,13 @@ int main(int argc, char **argv) {
         }
         config = doc.object();
     }
+#ifdef Q_OS_WIN
+    // Use the bundled tools even when launched from another working directory.
+    for (const auto &tool : {QStringLiteral("ffmpeg"), QStringLiteral("ffprobe")}) {
+        const auto exe = QCoreApplication::applicationDirPath() + "/" + tool + ".exe";
+        if (config.value(tool).toString(tool) == tool && QFileInfo(exe).isFile()) config[tool] = exe;
+    }
+#endif
     auto data =
         config["dataDir"].toString(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     if (data.isEmpty() || !QDir().mkpath(data)) {
@@ -70,7 +78,10 @@ int main(int argc, char **argv) {
     shutdown.start(200);
     try {
         Player player(config);
-#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#ifdef Q_OS_WIN
+        std::unique_ptr<QObject> desktop;
+        if (config["desktop"].toBool(true)) desktop = setupDesktop(player);
+#elif defined(Q_OS_LINUX)
         if (config["desktop"].toBool(true)) setupDesktop(player);
 #endif
         serve(player, config);

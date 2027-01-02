@@ -130,5 +130,9 @@ class Player : public QObject {
     QString deviceName;
 };
 
+#ifdef Q_OS_WIN
+std::unique_ptr<QObject> setupDesktop(Player &player);
+#else
 void setupDesktop(Player &player);
+#endif
 void serve(Player &player, const QJsonObject &config);

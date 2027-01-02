@@ -120,7 +120,7 @@ def test(root):
     config = root / "config.json"
     config.write_text(json.dumps({
         "music": [str(root)], "dataDir": str(root), "port": port,
-        "volume": 0, "desktop": False, "token": token
+        "volume": 0, "desktop": os.name == "nt", "token": token
     }))
     ffmpeg = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i"]
     subprocess.run(ffmpeg + ["sine=frequency=440", "-t", "30", "-metadata", "artist=Test",
@@ -132,6 +132,10 @@ def test(root):
     env.pop("PLASTICTREE_TOKEN", None)
     if sys.platform.startswith("linux"):
         env["XDG_RUNTIME_DIR"] = str(root)
+    if os.name == "nt":
+        # Fixture generation can use FFmpeg on PATH. The daemon must find
+        # its own packaged helpers when launched from a different directory.
+        env["PATH"] = os.path.join(os.environ["SystemRoot"], "System32")
     server = subprocess.Popen([sys.argv[1], config], env=env)
     try:
         for _ in range(100):
