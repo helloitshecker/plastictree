@@ -150,7 +150,7 @@ def test(root):
         bad = connect(port, "incorrect")
         try:
             assert not bad.recv(), "Unauthenticated client received private data"
-        except websocket.WebSocketConnectionClosedException:
+        except (websocket.WebSocketConnectionClosedException, ConnectionResetError):
             pass
         first = connect(port, token)
         library = receive(first, "library", lambda e: e["tracks"])
