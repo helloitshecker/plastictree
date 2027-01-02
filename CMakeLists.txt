@@ -17,3 +17,16 @@ add_custom_target(run
     DEPENDS server
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CPACK_PACKAGE_NAME plastictree)
+    set(CPACK_PACKAGE_CONTACT "Plastic Tree <helloitshecker@users.noreply.github.com>")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Music player and web interface for a personal library")
+    set(CPACK_SET_DESTDIR ON)
+    set(CPACK_INSTALL_PREFIX "/usr")
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS "ffmpeg")
+    set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+    install(FILES LICENSE DESTINATION share/doc/plastictree RENAME copyright)
+    include(CPack)
+endif()

@@ -1,0 +1,154 @@
+name: Build and release
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.3
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+
+      - name: vcpkg cache folder
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\vcpkg\archives" | Out-Null
+
+      - uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\vcpkg\archives
+          key: vcpkg-x64-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: vcpkg-x64-${{ runner.os }}-
+
+      - name: Dependencies
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install boost-beast:x64-windows taglib:x64-windows
+          if ($LASTEXITCODE) { exit 1 }
+          choco install ffmpeg -y --no-progress
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item build/server/plastictreed.exe, build/server/*.dll dist
+          Copy-Item build/server/client dist -Recurse
+          Copy-Item LICENSE, config.example.json, packaging/startup.ps1 dist
+          $ff = "$env:ChocolateyInstall\lib\ffmpeg\tools\ffmpeg\bin"
+          Copy-Item "$ff\ffmpeg.exe", "$ff\ffprobe.exe" dist
+          windeployqt --release --compiler-runtime dist/plastictreed.exe
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Archive Windows application
+        shell: pwsh
+        run: Compress-Archive -Path dist/* -DestinationPath plastictree-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plastictree-windows-x64
+          path: plastictree-windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates \
+            qt6-base-dev qt6-multimedia-dev libboost-dev libtag-dev ffmpeg
+
+      - uses: actions/checkout@v4
+
+      - name: Build and package Linux application
+        shell: bash
+        run: |
+          version=0.0.0+build.$GITHUB_RUN_NUMBER
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version=${GITHUB_REF_NAME#v}
+            [[ "$version" =~ ^[0-9]+(\.[0-9]+)*([+-][A-Za-z0-9.]+)?$ ]]
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 2
+          cpack --config build/CPackConfig.cmake -G DEB -B packages -D CPACK_DEBIAN_PACKAGE_VERSION="$version"
+          mkdir -p dist/plastictree
+          cp -r build/server/plastictreed build/server/client LICENSE config.example.json docs dist/plastictree/
+          tar -C dist -czf packages/plastictree-linux-x64.tar.gz plastictree
+          dpkg-deb --extract packages/*.deb check
+          test -x check/usr/bin/plastictreed
+          test -f check/usr/share/plastictree/client/sw.js
+          grep -Fx 'ExecStart="/usr/bin/plastictreed"' check/usr/share/systemd/user/plastictreed.service
+          if ldd check/usr/bin/plastictreed | grep 'not found'; then exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plastictree-linux-x64
+          path: |
+            packages/*.deb
+            packages/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: [windows, linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: plastictree-*-x64
+          merge-multiple: true
+          path: packages
+
+      - name: Verify archives and publish one release
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          unzip -tq plastictree-windows-x64.zip
+          tar -tzf plastictree-linux-x64.tar.gz plastictree/plastictreed plastictree/client/sw.js
+          dpkg-deb --info *.deb
+          mv plastictree-windows-x64.zip "plastictree-$tag-windows-x64.zip"
+          mv plastictree-linux-x64.tar.gz "plastictree-$tag-linux-x64.tar.gz"
+          sha256sum *.zip *.tar.gz *.deb > SHA256SUMS
+          if draft=$(gh release view "$tag" --json isDraft -q .isDraft); then
+            if [[ "$draft" != true ]]; then
+              echo "Release $tag is already published."
+              exit 0
+            fi
+          else
+            gh release create "$tag" --draft --title "$tag" --generate-notes --verify-tag
+          fi
+          gh release upload "$tag" *.zip *.tar.gz *.deb SHA256SUMS --clobber
+          gh release edit "$tag" --draft=false

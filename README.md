@@ -6,6 +6,10 @@ The server is written in C++ and Qt. The web app ships with it, so there's no se
 
 ## Installation
 
+[GitHub Releases](https://github.com/helloitshecker/plastictree/releases/latest) provides x64 packages and SHA-256 checksums. On Windows, extract the ZIP and run `plastictreed.exe`. On Debian 13, install the downloaded package with `sudo apt install ./plastictree_*_amd64.deb`, then run `systemctl --user daemon-reload` and `systemctl --user enable --now plastictreed.service` as your regular user. The Linux tarball includes the executable and web client and needs compatible system Qt 6, TagLib 2 and FFmpeg libraries.
+
+To build from source, follow the platform instructions below.
+
 ### Linux
 
 On Arch Linux, install the dependencies:
@@ -95,7 +99,11 @@ Open **Play on** to see the current output and move playback to the server or an
 
 The listening device automatically saves completed, browser-playable songs under **Library → Offline**. Visit the app over HTTPS or localhost once before going offline. You can reopen it and play saved songs without contacting the server. Downloads stay in that browser profile until removed or cleared by the browser. When storage fills, remove songs to make room. Anyone with access to the profile can play these copies.
 
-During a connection loss, a fully loaded song can keep playing. The app retries automatically and resumes from the local position if the session is still available and no other device took over. Choosing **Play offline** starts an independent local session until you choose **Reconnect**.
+During a connection loss, a fully loaded song can keep playing. The app retries automatically and resumes from the local position if the session is still available and no other device took over. Choosing **Play offline**, opening the disconnected queue or taking over a running sleep timer starts an independent local session until you choose **Reconnect**.
+
+**Search** finds downloaded songs by title, artist or album. Use a song’s menu to add it to the local **Queue** or play it next. Queue edits and sleep timers apply to the current local session only. In **Now Playing → Playback tools** or **Settings → Tools**, set a duration or choose **End of track**. End of track takes priority over repeat and leaves the next song queued.
+
+When the music server is unavailable but the device has internet access, opening lyrics can send the song title, artist, album and duration directly to Better Lyrics and Unison. The app saves retrieved lyrics alongside the download. Animated artwork uses the same metadata with artwork.boidu.dev and streams video from Apple. Change **Settings → Playback → Animated artwork** to turn it off. Without internet access, saved lyrics and static covers remain available.
 
 ## Discord and Last.fm
 
