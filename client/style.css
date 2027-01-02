@@ -374,7 +374,7 @@ h1,
   font-size: 14px;
   color: var(--muted);
 }
-.offline nav button:is(:first-of-type, :last-of-type) {
+.offline nav button:first-of-type {
   display: none;
 }
 .offline .destination {
@@ -803,8 +803,16 @@ dialog[open]:has(.expanded) {
 }
 .expanded > .cover.swiped { animation: none; }
 #now-playing.dragging::backdrop {
-  opacity: var(--dim, 0);
+  background: transparent;
   backdrop-filter: none;
+}
+.player-dimmer {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  background: #000b;
+  will-change: opacity;
+  pointer-events: none;
 }
 .installed, .installed body, .installed dialog {
   touch-action: pan-x pan-y;
@@ -843,7 +851,7 @@ dialog:has(.expanded) > .row .round {
   opacity: .48;
   background: linear-gradient(140deg, var(--primary), var(--surface));
 }
-.textures img {
+.textures canvas, .textures img {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -1852,3 +1860,19 @@ dialog.settings-window {
   .album-actions .primary { padding-inline: 16px; }
   .album-tracks .duration { margin-inline: 6px; font-size: 13px; }
 }
+
+.expanded > .cover.gpu-cover {
+  background: none;
+  box-shadow: none;
+  overflow: visible;
+}
+.gpu-cover > img { visibility: hidden; }
+.cover > canvas {
+  visibility: hidden;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  pointer-events: none;
+}
+.gpu-cover > canvas { visibility: visible; }

@@ -28,7 +28,7 @@ import {
 } from './ui.js';
 import {setupPlayer} from './player.js';
 import {downloads} from './downloads.js';
-import {playSaved, reconnect} from './offline.js';
+import {playSaved, reconnect, useSavedControls} from './offline.js';
 import './theme.js';
 
 const main = $('main'),
@@ -95,7 +95,7 @@ function navigate(name, section, view, route) {
   );
   $('#heading').replaceChildren(
     ...(detail ? [action('Back', 'arrow_back', () => history.back())] : []),
-    el('h1', '', player.offline && page !== 'Search' ? 'Offline' : (isArtistPage() ? 'Artist' : detail?.filter?.album !== undefined ? 'Album' : detail?.title || page))
+    el('h1', '', player.offline && !['Search', 'Queue'].includes(page) ? 'Offline' : (isArtistPage() ? 'Artist' : detail?.filter?.album !== undefined ? 'Album' : detail?.title || page))
   );
   const tools = $('#tools');
   tools.replaceChildren();
@@ -114,6 +114,14 @@ function navigate(name, section, view, route) {
     else chips.querySelector('.selected').scrollIntoView({inline: 'nearest', block: 'nearest'});
   }
   if (!detail && page === 'Search') searchBox();
+  // A passive refresh during an outage must not opt out of automatic reconnect.
+  if (page === 'Queue' && disconnected && !player.ready && !player.offline) {
+    run(async () => {
+      await useSavedControls();
+      if (!player.offline) await render();
+    });
+    return;
+  }
   run(render);
 }
 window.addEventListener('popstate', ({state: route}) => {
@@ -124,7 +132,7 @@ window.addEventListener('popstate', ({state: route}) => {
 
 function searchBox() {
   const input = field('Search songs, artists, albums…', query.text, 'search');
-  const search = row(icon('search'), input, ...(player.offline ? [] : [action('Filters', 'filter_list', filterDialog)]));
+  const search = row(icon('search'), input, ...(player.offline || disconnected ? [] : [action('Filters', 'filter_list', filterDialog)]));
   search.classList.add('search');
   filters.append(search);
   input.oninput = () => {
@@ -677,6 +685,7 @@ async function playlists(version) {
 // Library snapshots only contain filenames. Fetch tags for the pages containing visible IDs.
 let positions = new Map();
 async function hydrate(entries, version) {
+  if (player.offline) return;
   const offsets = new Set(
     entries
       .filter((id) => positions.has(id) && !song(id).filename)
@@ -715,12 +724,13 @@ async function ordered(version) {
     const auto = button('Auto Queue', 'auto_awesome', () => call('autoQueue', !list.autoQueue));
     auto.setAttribute('aria-pressed', String(!!list.autoQueue));
     auto.title = 'Continue with a mix of frequent listens and less-played songs';
-    toolbar.append(auto);
+    if (player.offline) toolbar.append(button('Find saved songs', 'search', () => navigate('Search')));
+    else toolbar.append(auto);
     content.append(el('h2', '', 'Up next'));
     if (entries.length)
       toolbar.append(
         button('Shuffle', 'shuffle', () => call('queueShuffle')),
-        button('Save', 'playlist_add', () => saveDialog({ids: entries})),
+        ...(player.offline ? [] : [button('Save', 'playlist_add', () => saveDialog({ids: entries}))]),
         button('Clear', 'delete', () => confirmAction('Clear queue', () => call('clear')))
       );
   } else {
@@ -791,7 +801,14 @@ async function ordered(version) {
 }
 
 function savedOptions(item) {
+  async function add(next) {
+    if (!player.ready) await useSavedControls();
+    await enqueue(item.id, next);
+    close();
+  }
   panel(item.title, el('small', '', `${artist(item)} · ${formatSize(item.size)} on this device`),
+    button('Play next', 'queue_music', () => add(true)),
+    button('Add to queue', 'queue_music', () => add(false)),
     button('Remove offline copy', 'delete', () =>
       confirmAction('Remove offline copy', () => downloads.remove(item.id))));
 }
@@ -801,7 +818,7 @@ function formatSize(bytes) {
 }
 
 async function offlineLibrary(version) {
-  const saved = await downloads.list().catch(() => null);
+  const saved = player.offline ? [...catalog.values()] : await downloads.list().catch(() => null);
   if (version !== revision) return;
   const detached = player.offline || !player.ready;
   const items = saved || [];
@@ -820,11 +837,11 @@ async function offlineLibrary(version) {
   }
   const terms = page === 'Search' ? (query.text || '').toLowerCase().split(/\s+/) : [];
   const matches = items.filter(item => {
-    const text = `${item.title} ${artist(item)} ${item.album || ''}`.toLowerCase();
+    const text = `${item.title} ${artist(item)} ${item.album || ''} ${item.albumartist || item.album_artist || ''}`.toLowerCase();
     return terms.every(term => text.includes(term));
   });
   if (!matches.length) return content.append(empty('No saved songs match your search.'));
-  const play = (list, id) => playSaved(list, id);
+  const play = (list, id, replace = true) => playSaved(list, id, items, replace);
   content.append(row(button('Play offline', 'play_arrow', () => play(matches, matches[0].id), 'primary'),
     action('Shuffle offline', 'shuffle', () => {
       const shuffled = mix(matches);
@@ -833,7 +850,7 @@ async function offlineLibrary(version) {
   if (!player.offline) content.append(el('p', 'offline-note', 'Offline playback uses this device until you reconnect.'));
   const list = el('div', 'songs');
   for (const item of matches)
-    list.append(songRow(item, () => play(matches, item.id), [], () => savedOptions(item)));
+    list.append(songRow(item, () => play(matches, item.id, false), [], () => savedOptions(item)));
   content.append(list);
 }
 
@@ -851,6 +868,7 @@ async function render() {
 
 async function renderPage(version) {
   refreshTop = undefined;
+  if (page === 'Queue' && player.offline) return ordered(version);
   if (player.offline || (!detail && page === 'Library' && tab === 'Offline') || (!player.ready && disconnected))
     return offlineLibrary(version);
   const feed = page === 'Home' && !detail;
@@ -988,7 +1006,7 @@ on('collectionChanged', ({section}) => {
     refresh();
 });
 on('queue', () => {
-  if (page === 'Queue' && player.ready) refresh();
+  if (page === 'Queue' && (player.ready || player.offline)) refresh();
 });
 let current;
 on('state', ({id}) => {
@@ -1006,8 +1024,11 @@ document.addEventListener('downloadschange', () => {
 on('offline', () => {
   $('#connection').hidden = true;
   document.body.classList.add('offline');
-  query = {};
-  navigate('Library', 'Offline', undefined, true);
+  if (page === 'Search' || page === 'Queue') navigate(page, undefined, undefined, true);
+  else {
+    query = {};
+    navigate('Library', 'Offline', undefined, true);
+  }
 });
 on('disconnect', () => {
   if (disconnected || player.offline) return;

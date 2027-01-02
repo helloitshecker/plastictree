@@ -1,4 +1,4 @@
-import {button, call, el} from './ui.js';
+import {button, call, el, player} from './ui.js';
 
 function timestamp(value) {
   if (!value) return NaN;
@@ -134,7 +134,7 @@ export async function onlineLyrics(item, duration, signal) {
   for (const kind of ['lyrics', 'qq', 'unison']) {
     if (signal.aborted) break;
     if (kind === 'unison' && !artist) continue;
-    let result = await call('online', {kind, id: item.id}).catch(() => null);
+    let result = player.ready && await call('online', {kind, id: item.id}).catch(() => null);
     if (signal.aborted) break;
     if (!result) {
       let url = `https://api.betterlyrics.org/${kind === 'qq' ? 'qq/' : ''}getLyrics?${params}`;

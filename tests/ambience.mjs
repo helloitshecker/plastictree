@@ -10,6 +10,7 @@ test('ambience commits only decoded, current artwork and serializes fades', asyn
   globalThis.matchMedia = () => motion;
   globalThis.document = {createElement: () => ({
     isConnected: true,
+    closest: () => ({}),
     setAttribute() {},
     append(child) { if (child instanceof Image) layers.push(child); },
     get firstChild() { return layers[0]; }

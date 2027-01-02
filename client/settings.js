@@ -112,7 +112,7 @@ export function openSettings({motion, outputs, tools, library}) {
     ['Accounts', 'person', integrations],
     ['Tools', 'timer', playbackTools],
     ['About Me', 'forest', aboutMe]
-  ].filter(([, , render]) => !offline || [playback, saved, aboutMe].includes(render));
+  ].filter(([, , render]) => !offline || [playback, saved, playbackTools, aboutMe].includes(render));
   const links = pages.map(([name, symbol], index) => {
     const link = button(name, symbol, () => show(index));
     link.onkeydown = event => {
@@ -164,7 +164,7 @@ export function openSettings({motion, outputs, tools, library}) {
       toggle('Mute', s.muted, v => call('mute', v)),
       slider('Speed', 'rate', .5, 2, .05, v => v + '×'));
     body.append(sound);
-    if (offline) return;
+    if (offline) return body.append(group('Display', motion.setting()));
     body.append(group('Transitions',
       slider('Crossfade', 'crossfade', 0, 12000, 250, v => v ? v / 1000 + ' s' : 'Off'),
       toggle('Stop after queue', s.stopAfterQueue, v => call('stopAfterQueue', v))),

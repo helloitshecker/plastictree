@@ -1,0 +1,73 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+test('saved playback supports local queue edits and one-shot sleep timers', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: 10000});
+  globalThis.window = new EventTarget();
+  globalThis.document = Object.assign(new EventTarget(), {querySelector: () => ({close() {}})});
+  globalThis.location = new URL('https://localhost/');
+  globalThis.IntersectionObserver = class {};
+  t.mock.property(globalThis, 'WebSocket', class {
+    close() {}
+    send() { throw Error('Unexpected server request'); }
+  });
+  const {player, state, call} = await import('../client/ui.js');
+  const {setupOffline, playSaved} = await import('../client/offline.js');
+  const {downloads} = await import('../client/downloads.js');
+  const items = ['a', 'b', 'c'].map(id => ({id, duration: 9000, version: 'v1'}));
+  const queue = () => player.snapshots.queue.ids;
+  const commands = [];
+  setupOffline({position: 123, close() {}, unlock() {}, preview: cmd => commands.push(cmd)});
+  await playSaved([items[0]], 'a', items);
+  assert.ok(player.offline);
+  assert.equal(player.snapshots.library.tracks.length, 3);
+  await call('enqueue', ['b', 'c']);
+  await call('playNext', 'c');
+  assert.deepEqual(queue(), ['c', 'b', 'c']);
+  await call('queueMove', {from: 1, to: 0});
+  await call('remove', 2);
+  assert.deepEqual(queue(), ['b', 'c']);
+  await assert.rejects(call('enqueue', 'not-saved'));
+  await call('sleep', 5);
+  await call('next');
+  assert.equal(state().id, 'b');
+  await call('previous');
+  assert.equal(state().id, 'a');
+  t.mock.timers.tick(4999);
+  assert.equal(state().playing, true);
+  t.mock.timers.tick(1);
+  assert.equal(state().playing, false);
+  assert.equal(state().sleepDeadline, 0);
+  assert.equal(commands.at(-1), 'pause');
+  assert.deepEqual(queue(), ['b', 'c']);
+  await call('play');
+  await call('sleep', 1);
+  await call('sleep', 0);
+  t.mock.timers.tick(2000);
+  assert.equal(state().playing, true);
+  await call('sleep', 2);
+  t.mock.timers.setTime(Date.now() + 2500);
+  // Simulate a late JS timer while the media element continues playing.
+  await call('sleepExpired');
+  assert.equal(state().playing, false);
+  await call('play');
+  await call('sleep', 2);
+  await call('sleep', 'end');
+  await call('repeat', 'one');
+  t.mock.timers.tick(3000);
+  assert.equal(state().playing, true);
+  await call('ended');
+  assert.equal(state().playing, false);
+  assert.equal(state().sleepAtEnd, false);
+  assert.deepEqual(queue(), ['b', 'c']);
+  await call('jump', 1);
+  assert.equal(state().id, 'c');
+  assert.deepEqual(queue(), []);
+  await call('enqueue', ['a', 'b']);
+  downloads.list = async () => items.slice(1);
+  document.dispatchEvent(new Event('downloadschange'));
+  await Promise.resolve();
+  assert.deepEqual(queue(), ['b']);
+  await call('clear');
+  assert.deepEqual(queue(), []);
+});

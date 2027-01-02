@@ -1,4 +1,4 @@
-import {action, call, choice, el, row, state} from './ui.js';
+import {action, call, choice, el, row, state, player} from './ui.js';
 
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const cache = new Map();
@@ -53,6 +53,7 @@ async function lookup(item, artist, size, signal) {
 }
 
 async function source(item, artist, size, signal) {
+  if (!player.ready) return lookup(item, artist, size, signal);
   const result = await call('online', {kind: 'artwork', id: item.id}).catch(() => null);
   if (signal.aborted) return;
   if (!result) return lookup(item, artist, size, signal);
@@ -115,7 +116,6 @@ export function motionArtwork(dialog, current) {
   }
 
   function sync() {
-    if (state().offline) return reset();
     if (!dialog.open || !target) return;
     const enabled = mode === 'on' || (mode === 'auto' && !reduceMotion.matches && !navigator.connection?.saveData);
     if (!enabled) return reset();
@@ -127,6 +127,7 @@ export function motionArtwork(dialog, current) {
       if (video.paused && !video.error && !video.dataset.blocked) play(video);
       return;
     }
+    if (!player.ready && navigator.onLine === false) return;
     const item = current();
     const artist = item.artist || item.albumartist || item.album_artist;
     if (request || !artist || !item.title || item.id !== target.dataset.id) return;
@@ -158,6 +159,10 @@ export function motionArtwork(dialog, current) {
     }).finally(() => clearTimeout(timeout));
   }
 
+  window.addEventListener('online', () => {
+    if (!player.ready && (!video || video.error)) reset();
+    sync();
+  });
   document.addEventListener('visibilitychange', sync);
   reduceMotion.addEventListener('change', sync);
   dialog.addEventListener('close', reset);

@@ -70,6 +70,12 @@ export class BrowserAudio {
       if (this.#send) {
         // Prime one reusable media element during the tap (required by mobile Safari).
         const element = this.#element = new Audio();
+        // Media events can still arrive when Android throttles background timers.
+        element.ontimeupdate = () => {
+          const s = this.#state;
+          if (s.offline && s.sleepDeadline && Date.now() >= s.sleepDeadline)
+            this.#send('sleepExpired');
+        };
         element.preload = 'auto';
         element.playsInline = true;
         // On Android keep full tracks on the native media pipeline. Routing

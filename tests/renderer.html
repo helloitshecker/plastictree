@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Now Playing swipe benchmark</title>
+<link rel="stylesheet" href="../client/style.css">
+<!-- Run via a local HTTP server at the repository root. No playback or network controller. -->
+<script type="importmap">
+{"imports":{"../client/ui.js":"data:text/javascript,export const state=()=>({id:'1'}),artist=null,notify=console.log,on=null,run=null,call=null"}}
+</script>
+<dialog id="now-playing" open>
+  <div></div>
+  <div class="expanded"><span class="cover"><img alt="" src="../client/icon-512.png"></span></div>
+</dialog>
+<script type="module">
+  import {playerGestures} from '../client/mobile.js';
+  import {ambience} from '../client/ambience.js';
+
+  const query = new URLSearchParams(location.search);
+  const vertical = query.has('vertical');
+  const dialog = document.querySelector('dialog');
+  dialog.close();
+  dialog.showModal();
+  const cover = document.querySelector('.cover');
+  const image = cover.firstChild;
+  await image.decode();
+  const bytes = new Uint8Array(await (await fetch(image.src)).arrayBuffer());
+  const jpeg = btoa(String.fromCharCode(...bytes));
+  const bg = ambience(async () => ({jpeg}));
+  document.querySelector('dialog').append(bg.node);
+  if (!query.has('dom')) bg.attach?.(cover, '1', 800);
+  playerGestures(cover, 'down', undefined, bg.swipe);
+  cover.setPointerCapture = () => {}; // Synthetic pointers cannot capture.
+  await bg.update('1');
+  await new Promise(resolve => setTimeout(resolve, 500));
+
+  const times = [];
+  function pointer(type, x) {
+    cover.dispatchEvent(new PointerEvent(type, {
+      isPrimary: true, pointerType: 'touch', pointerId: 1, clientX: vertical ? 150 : x, clientY: vertical ? x : 150
+    }));
+  }
+  let last;
+  function frame(now) {
+    if (last !== undefined) times.push(now - last);
+    last = now;
+    pointer(times.length ? 'pointermove' : 'pointerdown', vertical ? 150 + 300 * Math.abs(Math.sin(times.length / 40)) : 150 + 100 * Math.sin(times.length / 9));
+    if (times.length < 240) return requestAnimationFrame(frame);
+    performance.mark('end');
+    performance.measure('Swipe', 'start', 'end');
+    const gpu = cover.classList.contains('gpu-cover');
+    pointer('pointercancel', 150);
+    times.sort((a, b) => a - b);
+    const median = times[120];
+    const result = {
+      gpu, median, p95: times[228],
+      longIntervals: times.filter(ms => ms > median * 1.5).length,
+      heapBytes: performance.memory?.usedJSHeapSize
+    };
+    console.table(result);
+    const output = document.createElement('output');
+    output.style.cssText = 'position:fixed;top:8px;left:8px;color:white';
+    output.textContent = (vertical ? 'Dialog' : gpu ? 'GPU' : 'DOM') + ' · p95 ' + result.p95.toFixed(2) +
+      ' ms · ' + result.longIntervals + ' long intervals';
+    document.querySelector('dialog').append(output);
+  }
+  performance.mark('start');
+  requestAnimationFrame(frame);
+</script>

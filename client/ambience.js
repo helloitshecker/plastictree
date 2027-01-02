@@ -1,3 +1,5 @@
+import {backdrop, coverRenderer} from './player-renderer.js';
+
 const duration = 1200, memoryLimit = 12;
 
 export function ambience(artwork) {
@@ -11,7 +13,27 @@ export function ambience(artwork) {
   const supported = window.Worker && window.OffscreenCanvas;
   const pending = new Map(), memory = new Map();
   let worker, serial = 0, revision = 0, idle;
-  let selected, visible, fade;
+  let selected, visible, fade, blend, covers, size, upcoming, initialized;
+
+  function attach(cover, id, pixels) {
+    const dialog = node.closest('dialog');
+    if (dialog?.classList.contains('dragging')) {
+      dialog.addEventListener('slideend', () => {
+        requestAnimationFrame(() => {
+          if (dialog.open && cover.isConnected) attach(cover, id, pixels);
+        });
+      }, {once: true});
+      return;
+    }
+    if (!initialized && window.WebGL2RenderingContext) {
+      initialized = true;
+      blend = backdrop(stack);
+      covers = coverRenderer();
+    }
+    size = pixels;
+    covers?.attach(cover, id, pixels);
+    if (upcoming) prefetch(upcoming);
+  }
 
   // Exact JPEG equality also shares in-flight work across song IDs.
   function generate(jpeg) {
@@ -63,8 +85,17 @@ export function ambience(artwork) {
     if (fade) await fade.finished;
     if (request !== revision || visible === jpeg) return;
     visible = jpeg;
+    const animate = node.isConnected && !reduced.matches && !document.hidden &&
+      node.closest('dialog[open]');
+    const transition = animate && blend?.(image, duration);
+    if (transition) {
+      fade = {finished: transition};
+      await transition;
+      fade = null;
+      return;
+    }
     stack.append(image);
-    if (node.isConnected && !reduced.matches && image.animate) {
+    if (animate && image.animate) {
       fade = image.animate([{opacity: 0}, {opacity: 1}], {duration, easing: 'ease-in-out'});
       await fade.finished;
       fade = null;
@@ -73,6 +104,7 @@ export function ambience(artwork) {
   }
 
   function prefetch(id) {
+    upcoming = id;
     if (!window.requestIdleCallback || !supported) return;
     if (idle !== undefined) cancelIdleCallback(idle);
     idle = undefined;
@@ -81,9 +113,16 @@ export function ambience(artwork) {
       const token = idle;
       const {jpeg} = await artwork(id).catch(() => ({}));
       if (token === idle && jpeg) {
-        try { await generate(jpeg); } catch {}
+        try {
+          await generate(jpeg);
+          if (!covers || token !== idle || document.hidden || !node.closest('dialog[open]')) return;
+          const pixels = size;
+          const next = await artwork(id, pixels);
+          if (token === idle && next.jpeg)
+            await covers.warm(pixels + ':' + id, 'data:image/jpeg;base64,' + next.jpeg);
+        } catch {}
       }
     });
   }
-  return {node, update, prefetch};
+  return {node, update, prefetch, attach, swipe: (node, x, alpha) => covers?.swipe(node, x, alpha)};
 }

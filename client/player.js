@@ -1,6 +1,6 @@
 import {BrowserAudio} from './audio.js';
 import {downloads} from './downloads.js';
-import {setupOffline, reconnect} from './offline.js';
+import {setupOffline, reconnect, useSavedControls} from './offline.js';
 import {ambience} from './ambience.js';
 import {motionArtwork} from './artwork.js';
 import {openSettings} from './settings.js';
@@ -92,6 +92,7 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
     if (output.here && output.fileKey && !recovery)
       recovery = {key: output.fileKey, id: state().id, playing: state().playing};
     if (recovery && audio.playable === recovery.id && recovery.id) {
+      if (state().sleepDeadline || state().sleepAtEnd) run(useSavedControls);
       status = 'Reconnecting…';
       showOutput();
       return;
@@ -414,7 +415,8 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
     const size = widePlayer.matches ? 1280 : 800;
     const artwork = cover(item.id, size);
     motion.attach(artwork);
-    playerGestures(artwork, 'down');
+    background.attach(artwork, item.id, size);
+    playerGestures(artwork, 'down', undefined, background.swipe);
     lyricBody = el('section', 'lyrics');
     lyricBody.setAttribute('aria-label', 'Lyrics');
     expanded.replaceChildren(
@@ -434,7 +436,7 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
         row(
           lyricToggle,
           expandedOutput,
-          ...(player.offline ? [] : [action('Playback tools', 'timer', tools)]),
+          action('Playback tools', 'timer', tools),
           action('Settings', 'settings', preferences)
         )
       )
@@ -452,7 +454,7 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
     const valid = () => nowPlaying.open && body.isConnected && state().id === id && !request.signal.aborted;
     function show(data) {
       cancelAnimationFrame(lyricFrame);
-      if (!player.offline && downloads.enabled) {
+      if (player.offline || downloads.enabled) {
         lyricCopy = {id, data};
         downloads.saveLyrics(id, state().fileVersion, data).catch(() => {});
       }
@@ -474,22 +476,21 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
       }
       update();
     }
-    if (player.offline) {
-      const saved = await downloads.lyrics(id).catch(() => null);
-      if (!valid()) return;
-      if (saved) show(saved);
-      else body.replaceChildren(el('p', 'lyric-status', 'No lyrics saved for this song'));
-      return;
-    }
-    const result = await call('lyrics', id).catch(() => ({text: '', lines: []}));
+    const direct = !player.ready;
+    const local = direct
+      ? await downloads.lyrics(id).catch(() => null) || {lines: []}
+      : localLyrics(await call('lyrics', id).catch(() => ({text: '', lines: []})));
     if (!valid()) return;
-    const local = localLyrics(result);
     const available = local.lines.length || local.text?.trim();
     if (available) show(local);
+    if (direct && navigator.onLine === false) {
+      if (!available) body.replaceChildren(el('p', 'lyric-status', 'No lyrics saved for this song'));
+      return;
+    }
     if (wordTimed(local.lines)) return;
     if (!available) body.replaceChildren(el('p', 'lyric-status', loading('Looking for synced lyrics…')));
     // Track inspection may still be in progress immediately after a skip.
-    if (!track().format && !current().artist) {
+    if (!direct && !track().format && !current().artist) {
       await new Promise(resolve => {
         const timer = setTimeout(resolve, 1200);
         player.addEventListener('track', () => {
@@ -512,6 +513,9 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
       nowPlaying.firstElementChild.prepend(retry);
     }
   }
+  window.addEventListener('online', () => {
+    if (!player.ready && nowPlaying.open && lyricsVisible) run(lyrics);
+  });
   function playbackPosition() {
     const s = state();
     const delta = s.playing && player.ready ? (performance.now() - received) * s.rate : 0;
@@ -584,7 +588,7 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
   });
   on('offline', () => {
     stopMeters();
-    like.hidden = bigLike.hidden = queue.hidden = true;
+    like.hidden = bigLike.hidden = true;
     if (nowPlaying.open && state().id) renderExpanded();
   });
   on('state', (s) => {
@@ -616,6 +620,7 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
     navigate('Library', 'Offline');
   }
   async function tools(container) {
+    if (!player.ready && !player.offline && recovery) await useSavedControls();
     const s = state();
     const body = container || panel('Playback tools');
     if (container) body.replaceChildren();
@@ -624,9 +629,12 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
       if (container) return tools(container);
       close();
     };
-    const start = field('Start seconds', Math.max(0, s.loopStart) / 1000, 'number');
-    const end = field('End seconds', (s.loopEnd > 0 ? s.loopEnd : s.duration) / 1000, 'number');
     const minutes = field('Minutes', 30, 'number');
+    const startSleep = () => {
+      const seconds = Math.round(minutes.valueAsNumber * 60);
+      if (!(seconds >= 1 && seconds <= 86400)) return notify('Enter a duration from 1 second to 24 hours.');
+      return finish('sleep', seconds);
+    };
     body.append(
       el('h3', '', 'Sleep timer'),
       el(
@@ -641,12 +649,17 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
       row(
         minutes,
         'min',
-        button('Start', 'timer', () => finish('sleep', Math.round(minutes.value * 60)))
+        button('Start', 'timer', startSleep)
       ),
       row(
         button('End of track', '', () => finish('sleep', 'end')),
         button('Cancel timer', '', () => finish('sleep', 0))
-      ),
+      )
+    );
+    if (player.offline) return body.append(button('Stop playback', 'stop', () => finish('stop')));
+    const start = field('Start seconds', Math.max(0, s.loopStart) / 1000, 'number');
+    const end = field('End seconds', (s.loopEnd > 0 ? s.loopEnd : s.duration) / 1000, 'number');
+    body.append(
       el('h3', '', 'A–B loop (seconds)'),
       row(start, 'to', end),
       row(

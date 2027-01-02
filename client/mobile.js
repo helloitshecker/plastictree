@@ -1,4 +1,4 @@
-import {artist, call, on, run, state} from './ui.js';
+import {artist, call, notify, on, run, state} from './ui.js';
 
 const standalone = matchMedia('(display-mode: standalone)');
 const viewport = document.querySelector('meta[name=viewport]');
@@ -215,27 +215,67 @@ export function mediaControls(audio, current) {
 // Both the footer and the cover can move the same dialog. Keep its current
 // position available for a new touch without measuring a moving element.
 const motions = new WeakMap();
+const measureDrags = new URLSearchParams(location.search).get('frames') === '1';
+
+// Count touch-driven paints only. No sampling loop runs while idle.
+function reportDrag(motion) {
+  if (motion.count < 8) return;
+  const samples = motion.intervals.subarray(0, Math.min(motion.count, motion.intervals.length));
+  samples.sort();
+  const p95 = samples[Math.ceil(samples.length * .95) - 1];
+  const hz = Math.round(1000 * motion.count / (motion.last - motion.first));
+  const layer = motion.horizontal ? (motion.gpu ? 'WebGL2' : 'DOM') : 'Dialog';
+  setTimeout(() => notify(layer + ' · ' + hz + ' updates/s · p95 ' + p95.toFixed(1) + ' ms'), 400);
+}
+
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+// Keep dimming outside the dialog. A custom property inherited by the
+// whole player used to invalidate its descendants on every touch sample.
+const dimmer = document.createElement('div');
+dimmer.className = 'player-dimmer';
+
+function cancelSpring(motion) {
+  if (!motion.slide) return;
+  motion.position = motion.at(motion.slide.currentTime || 0);
+  motion.slide.cancel();
+  motion.dim.cancel();
+  motion.slide = motion.dim = null;
+}
 
 function paintDrag(motion, position) {
   const {node, horizontal, extent} = motion;
   motion.position = horizontal ? position : Math.max(0, position);
   if (horizontal) {
+    const alpha = Math.max(0, 1 - Math.abs(position) / extent);
+    if (motion.swipe?.(node, position, alpha)) {
+      if (measureDrags) motion.gpu = true;
+      return;
+    }
     node.style.translate = position + 'px 0';
-    node.style.opacity = Math.max(0, 1 - Math.abs(position) / extent);
+    node.style.opacity = alpha;
+  } else if (motion.drag) {
+    motion.drag.currentTime = motion.shade.currentTime = motion.position;
   } else {
     node.style.translate = '0 ' + motion.position + 'px';
-    node.style.setProperty('--dim', Math.max(0, 1 - motion.position / extent));
+    dimmer.style.opacity = Math.max(0, 1 - motion.position / extent);
   }
 }
 
 function clearDrag(motion) {
   const {node} = motion;
   cancelAnimationFrame(motion.frame);
+  motion.swipe?.(node, 0, 1);
   motions.delete(node);
   node.style.translate = node.style.opacity = node.style.willChange = '';
-  node.style.removeProperty('--dim');
+  if (!motion.horizontal) {
+    motion.drag?.cancel();
+    motion.shade?.cancel();
+    cancelSpring(motion);
+    dimmer.remove();
+  }
   node.classList.remove('dragging');
+  if (!motion.horizontal) node.dispatchEvent(new Event('slideend'));
 }
 
 // Critically damped spring evaluated in elapsed seconds, independent of
@@ -245,6 +285,33 @@ function settle(motion, target, velocity, complete) {
   // A committed skip waits for the outgoing cover, so give it a shorter exit.
   const speed = motion.horizontal ? (target ? 56 : 38) : 30;
   const slope = speed * offset + 1000 * velocity;
+  // Sample the same spring once on release. The compositor can then run
+  // the translation and opacity at presentation rate without JS callbacks.
+  if (!motion.horizontal && !reducedMotion.matches && motion.node.animate) {
+    const at = motion.at = ms => {
+      const t = ms / 1000;
+      return Math.max(0, target + (offset + slope * t) * Math.exp(-speed * t));
+    };
+    const translate = [], opacity = [];
+    const interval = 1000 / 120;
+    for (let i = 0; i < 40; i++) {
+      const y = at(i * interval);
+      if (i > 12 && Math.abs(y - target) < .5) break;
+      translate.push('0 ' + y + 'px');
+      opacity.push(Math.max(0, 1 - y / motion.extent));
+    }
+    const options = {duration: translate.length * interval, fill: 'both'};
+    translate.push('0 ' + target + 'px');
+    opacity.push(Math.max(0, 1 - target / motion.extent));
+    motion.slide = motion.node.animate({translate}, options);
+    motion.dim = dimmer.animate({opacity}, options);
+    motion.slide.onfinish = () => {
+      if (motions.get(motion.node) !== motion) return;
+      clearDrag(motion);
+      complete?.();
+    };
+    return;
+  }
   const started = performance.now();
   function step(now) {
     const t = Math.max(0, now - started) / 1000;
@@ -263,7 +330,7 @@ function settle(motion, target, velocity, complete) {
   motion.frame = requestAnimationFrame(step);
 }
 
-export function playerGestures(surface, direction, verticalAction) {
+export function playerGestures(surface, direction, verticalAction, swipe) {
   const opening = direction === 'up';
   const dialog = document.querySelector('#now-playing');
   let start;
@@ -294,6 +361,18 @@ export function playerGestures(surface, direction, verticalAction) {
     start.position = start.origin + distance;
   }
 
+  function paintSample(now) {
+    const motion = start?.motion;
+    if (!motion || motions.get(motion.node) !== motion) return;
+    motion.frame = 0;
+    if (measureDrags) {
+      if (motion.last === undefined) motion.first = now;
+      else motion.intervals[motion.count++ % motion.intervals.length] = now - motion.last;
+      motion.last = now;
+    }
+    paintDrag(motion, start.position);
+  }
+
   surface.addEventListener('pointermove', event => {
     if (start?.id !== event.pointerId) return;
     const firstMove = !start.motion;
@@ -306,29 +385,43 @@ export function playerGestures(surface, direction, verticalAction) {
           !(motions.has(dialog) && Math.abs(dy) >= dx * 1.2)) return;
       const node = horizontal ? (opening ? surface.querySelector('.summary') : surface) : dialog;
       const previous = motions.get(node);
-      if (previous) cancelAnimationFrame(previous.frame);
+      if (previous) {
+        cancelAnimationFrame(previous.frame);
+        previous.drag?.cancel();
+        previous.shade?.cancel();
+        cancelSpring(previous);
+      }
       const extent = horizontal ? Math.max(1, node.clientWidth) : innerHeight;
       start.origin = previous?.position ?? (!horizontal && opening ? surface.getBoundingClientRect().top : 0);
-      start.motion = {node, horizontal, extent, position: start.origin};
+      start.motion = {node, horizontal, extent, swipe: horizontal ? swipe : undefined, position: start.origin};
+      if (measureDrags) {
+        start.motion.intervals = new Float32Array(512);
+        start.motion.count = 0;
+      }
       motions.set(node, start.motion);
       surface.setPointerCapture(event.pointerId);
       suppressClick = true;
       node.style.willChange = horizontal ? 'translate, opacity' : 'translate';
       node.classList.add('dragging');
+      if (!horizontal && !dimmer.isConnected) document.body.append(dimmer);
       if (!horizontal && opening) {
         verticalAction();
         dialog.querySelector('.expanded > .cover')?.classList.add('swiped');
+      }
+      if (!horizontal && node.animate) {
+        const options = {duration: extent, fill: 'both'};
+        const {motion} = start;
+        motion.drag = node.animate({translate: ['0 0', '0 ' + extent + 'px']}, options);
+        motion.shade = dimmer.animate({opacity: [1, 0]}, options);
+        motion.drag.pause();
+        motion.shade.pause();
       }
     }
     sample(event);
     const {motion} = start;
     // Position the dialog before its first paint, even on a slow opening frame.
-    if (firstMove) return paintDrag(motion, start.position);
-    if (!motion.frame) motion.frame = requestAnimationFrame(() => {
-      motion.frame = 0;
-      if (start?.motion === motion && motions.get(motion.node) === motion)
-        paintDrag(motion, start.position);
-    });
+    if (firstMove && !motion.horizontal && opening) return paintDrag(motion, start.position);
+    if (!motion.frame) motion.frame = requestAnimationFrame(paintSample);
   }, {passive: true});
 
   function finish(event) {
@@ -343,7 +436,8 @@ export function playerGestures(surface, direction, verticalAction) {
     cancelAnimationFrame(motion.frame);
     const {node, horizontal, extent} = motion;
     // Include any movement queued since the last animation frame.
-    if (released) paintDrag(motion, position);
+    if (measureDrags) reportDrag(motion);
+    if (released) motion.position = horizontal ? position : Math.max(0, position);
     const distance = position - origin;
     const projected = distance + velocity * 100;
     const commit = released && Math.abs(distance) >= 18 &&
@@ -369,7 +463,7 @@ export function playerGestures(surface, direction, verticalAction) {
       clearDrag(motion);
       const incoming = opening ? node : dialog.querySelector('.expanded > .cover');
       if (!incoming?.isConnected || motions.has(incoming) || reducedMotion.matches) return;
-      const arrival = {node: incoming, horizontal: true, extent};
+      const arrival = {node: incoming, horizontal: true, extent, swipe};
       motions.set(incoming, arrival);
       if (!opening) incoming.classList.add('swiped');
       incoming.style.willChange = 'translate, opacity';
