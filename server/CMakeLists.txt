@@ -18,6 +18,9 @@ if(WIN32)
         target_compile_options(server PRIVATE /bigobj /utf-8)
     endif()
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Qt builds with protected data symbols cannot load executables that
+    # copy Qt metaobjects into the executable's data segment.
+    target_compile_options(server PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-fPIC>)
     find_package(Qt6 REQUIRED COMPONENTS DBus)
     target_sources(server PRIVATE mpris.cpp desktopscrobbler.cpp)
     target_link_libraries(server PRIVATE Qt6::DBus)

@@ -104,7 +104,13 @@ jobs:
           test -x check/usr/bin/plastictreed
           test -f check/usr/share/plastictree/client/sw.js
           grep -Fx 'ExecStart="/usr/bin/plastictreed"' check/usr/share/systemd/user/plastictreed.service
-          if ldd check/usr/bin/plastictreed | grep 'not found'; then exit 1; fi
+          ldd check/usr/bin/plastictreed > libraries.txt
+          if grep 'not found' libraries.txt; then exit 1; fi
+          readelf -Wr check/usr/bin/plastictreed > relocations.txt
+          if grep 'R_X86_64_COPY.*@Qt_' relocations.txt; then
+            echo 'Qt copy relocations would prevent startup on some distributions.'
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
