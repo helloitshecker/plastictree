@@ -1,3 +1,4 @@
+import {waveform} from './waveform.js';
 import {playbackQueue} from './queue.js';
 import {BrowserAudio} from './audio.js';
 import {downloads} from './downloads.js';
@@ -246,11 +247,13 @@ export function setupPlayer({navigate, menu, favorite, viewArtist, hydrate}) {
   function paint(input) {
     input.style.setProperty('--progress', `${(100 * input.value) / input.max}%`);
   }
-  function timeline() {
+  const widePlayer = matchMedia('(min-width: 960px)');
+  function timeline(expanded = false) {
     const seek = field('Seek', 0, 'range');
     const elapsed = el('small'),
       total = el('small');
-    const line = el('div', 'timeline', elapsed, seek, total);
+    const canvas = expanded && el('canvas');
+    const line = el('div', 'timeline', elapsed, expanded ? el('div', 'wave', canvas, seek) : seek, total);
     let dragging = false;
     function paintSeek() {
       line.style.setProperty('--progress', (100 * seek.valueAsNumber / seek.max) + '%');
@@ -259,9 +262,11 @@ export function setupPlayer({navigate, menu, favorite, viewArtist, hydrate}) {
       dragging = true;
       elapsed.textContent = time(seek.value);
       paintSeek();
+      wave?.update(false);
     };
     seek.onpointercancel = () => {
       dragging = false;
+      progress();
     };
     seek.onchange = () =>
       run(async () => {
@@ -272,20 +277,22 @@ export function setupPlayer({navigate, menu, favorite, viewArtist, hydrate}) {
           dragging = false;
         }
       });
+    const wave = expanded ? waveform(canvas, seek, widePlayer, seek.oninput, seek.onchange, playbackPosition) : null;
     function update(ms, s, buffered) {
       line.style.setProperty('--buffered', buffered);
       if (dragging) return;
       seek.disabled = !s.seekable || !s.duration;
       seek.max = s.duration || 1;
       seek.value = ms;
+      wave?.update(s.playing, buffered);
       paintSeek();
       elapsed.textContent = time(ms);
       total.textContent = time(s.duration);
     }
-    return {line, update};
+    return {line, update, wave};
   }
   const compact = {...controls(), ...timeline()};
-  const full = {...controls(), ...timeline()};
+  const full = {...controls(), ...timeline(true)};
   const summary = button('', '', expand, 'summary');
   const heart = () => action('Favorite', 'favorite_border', () => favorite(state().id));
   const like = heart(),
@@ -336,54 +343,17 @@ export function setupPlayer({navigate, menu, favorite, viewArtist, hydrate}) {
     samples.forEach((sample, i) => ctx.lineTo((800 * i) / (samples.length - 1), 32 + sample * 31));
     ctx.stroke();
   });
-  let redrawWaveform;
-  document.addEventListener('themechange', () => redrawWaveform?.());
-  function visualizer(id) {
-    redrawWaveform = undefined;
-    const canvas = el('canvas');
-    scope = el('canvas');
-    for (const node of [canvas, scope]) {
-      node.width = 800;
-      node.height = 64;
-    }
-    const toggle = button(
-      '',
-      '',
-      async () => {
-        await call('meters', !live);
-        live = !live;
-        if (!toggle.isConnected) stopMeters();
-        display();
-      },
-      'visualizer'
-    );
-    function display() {
-      toggle.classList.toggle('live', live);
-      toggle.setAttribute('aria-label', live ? 'Show track waveform' : 'Show live audio meter');
-      toggle.replaceChildren(live ? scope : canvas);
-    }
-    display();
-    call('waveform', {id, bins: 160})
-      .then(({peaks}) => {
-        if (!toggle.isConnected) return;
-        const ctx = canvas.getContext('2d');
-        function draw() {
-          ctx.fillStyle = document.documentElement.style.getPropertyValue('--secondary') ||
-            getComputedStyle(toggle).getPropertyValue('--secondary');
-          peaks.forEach((v, i) => ctx.fillRect(i * 5, 31 - v * 31, 3, 2 + v * 62));
-        }
-        draw();
-        redrawWaveform = draw;
-      })
-      .catch(() => {
-        if (!live) toggle.replaceChildren(icon('graphic_eq'), 'Live audio meter');
-      });
-    return toggle;
-  }
+  const meter = action('Live audio meter', 'graphic_eq', async () => {
+    await call('meters', !live);
+    live = !live;
+    if (!nowPlaying.open) stopMeters();
+    scope.hidden = !live;
+    meter.setAttribute('aria-pressed', live);
+  });
   function expand() {
     expanded = el('div', 'panel expanded');
     const header = row();
-    header.append(queueButton);
+    header.append(meter, queueButton);
     if (document.fullscreenEnabled) header.append(fullscreen);
     header.append(action('Close', 'close', () => nowPlaying.close()));
     nowPlaying.replaceChildren(header, expanded, background.node);
@@ -401,7 +371,6 @@ export function setupPlayer({navigate, menu, favorite, viewArtist, hydrate}) {
   nowPlaying.addEventListener('close', () => {
     if (document.fullscreenElement === document.documentElement) run(() => document.exitFullscreen());
   });
-  const widePlayer = matchMedia('(min-width: 960px)');
   widePlayer.addEventListener('change', () => {
     if (!nowPlaying.open) return;
     upcoming.hide();
@@ -484,6 +453,13 @@ export function setupPlayer({navigate, menu, favorite, viewArtist, hydrate}) {
     artwork.onkeydown = event => {
       if (event.key === 'Enter' || event.key === ' ') expandArt(event);
     };
+    meter.hidden = !!player.offline;
+    meter.setAttribute('aria-pressed', live);
+    scope = el('canvas', 'visualizer');
+    scope.width = 800;
+    scope.height = 64;
+    scope.hidden = !live;
+    full.wave.load(player.offline ? null : call('waveform', {id: item.id, bins: 1024}));
     lyricBody = el('section', 'lyrics');
     lyricBody.setAttribute('aria-label', 'Lyrics');
     expanded.replaceChildren(
@@ -497,7 +473,7 @@ export function setupPlayer({navigate, menu, favorite, viewArtist, hydrate}) {
           bigLike,
           action('Song options', 'more_vert', () => menu(item))
         ),
-        ...(player.offline ? [] : [visualizer(item.id)]),
+        scope,
         full.line,
         full.transport,
         row(

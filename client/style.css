@@ -905,16 +905,29 @@ dialog:has(.expanded) > .row .round {
 .deck > .row:first-child {
   margin: 16px 0;
 }
-.visualizer {
-  padding: 0;
+.wave {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+}
+.wave canvas {
+  height: 44px;
+}
+.timeline .wave input[type='range'] {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  border-radius: 10px;
+  height: 100%;
+  opacity: 0;
+  touch-action: none;
 }
-.visualizer canvas {
-  pointer-events: none;
+.wave:has(:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
-.visualizer.live canvas {
-  height: 64px;
+.deck .timeline small {
+  width: 7ch;
+  text-align: center;
 }
 .deck .info {
   font-size: 23px;
@@ -1241,7 +1254,7 @@ button:has(> .loading-shape) > svg:not(.loading-shape) { display: none; }
   }
   .deck .timeline {
     grid-row: 2;
-    margin-bottom: 1.5dvh;
+    margin-block: clamp(12px, 1.5dvh, 20px) 1.5dvh;
   }
   .deck > .row:first-child, .deck > .row:last-child, .deck .transport {
     margin: 0;
