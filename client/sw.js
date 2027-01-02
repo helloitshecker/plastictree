@@ -1,10 +1,10 @@
-const version = 'v45';
+const version = 'v46';
 const cacheName = 'plastictree-shell-' + version;
 const updateNotice = '/.client-updated';
 const shell = [
   '/', '/index.html', '/app.js', '/audio.js', '/ahead.js', '/style.css', '/app.webmanifest',
   '/icon.svg', '/icon-maskable.png', '/apple-touch-icon.png', '/icon-192.png', '/icon-512.png', '/jokes.json',
-  '/plastictree.js', '/ui.js', '/player.js', '/mobile.js', '/GoogleSansFlex.ttf',
+  '/plastictree.js', '/ui.js', '/player.js', '/mobile.js', '/queue.js', '/GoogleSansFlex.ttf',
   '/icons/material.svg', '/icons/night.svg', '/lyrics.js', '/artwork.js',
   '/theme.js', '/theme-worker.js', '/material-color.js', '/integrations.js', '/settings.js',
   '/gpu.js', '/player-renderer.js', '/ambience.js', '/ambience-worker.js', '/downloads.js', '/offline.js'

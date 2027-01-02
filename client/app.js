@@ -22,6 +22,7 @@ import {
   run,
   notify,
   panel,
+  actionPanel,
   close,
   confirmAction,
   catalog
@@ -30,12 +31,14 @@ import {setupPlayer} from './player.js';
 import {downloads} from './downloads.js';
 import {playSaved, reconnect, useSavedControls} from './offline.js';
 import './theme.js';
+import {grip} from './queue.js';
+import {contextActions} from './mobile.js';
 
 const main = $('main'),
   content = $('#content'),
   filters = $('#filters');
 $('#connection').prepend(loadingShape());
-const settings = setupPlayer({navigate, menu, favorite, viewArtist});
+const settings = setupPlayer({navigate, menu, favorite, viewArtist, hydrate});
 const tabs = ['Songs', 'Offline', 'Albums', 'Artists', 'Playlists', 'Favorites', 'Genres', 'History'];
 const groupKeys = {Albums: 'album', Artists: 'artist', Genres: 'genre'};
 const nav = {Home: 'home', Search: 'search', Library: 'library_music', Queue: 'queue_music'};
@@ -125,7 +128,13 @@ function navigate(name, section, view, route) {
   run(render);
 }
 window.addEventListener('popstate', ({state: route}) => {
-  if (!route) return;
+  const settingsWindow = $('.settings-window');
+  if (settingsWindow) {
+    settingsWindow.close();
+    return;
+  }
+  if (route?.settings) return settings.click();
+  if (!route || route.entry === entry) return;
   close();
   navigate(route.page, route.tab, route.detail, route);
 });
@@ -258,6 +267,20 @@ function groupCard(group, key, filter = {}) {
   const image = cover(group.id, 448);
   if (key === 'artist' && group.name) image.dataset.artist = group.name;
   card.append(image, info(title, `${group.count} song${group.count === 1 ? '' : 's'}`));
+  contextActions(card, () => {
+    const selection = {...filter, [key]: group.name};
+    const apply = command => async () => {
+      const {items} = await call('search', {...selection, limit: 2000});
+      await command(ids(items));
+      close();
+    };
+    actionPanel(title,
+      ...(group.count > 2000 ? [el('small', '', 'First 2,000 songs')] : []),
+      button('View ' + key, 'arrow_forward', () => { close(); card.click(); }),
+      button('Play all', 'play_arrow', apply(items => call('playList', items))),
+      button('Shuffle play', 'shuffle', apply(items => call('playList', mix(items)))),
+      button('Add all to queue', 'queue_music', apply(enqueue)));
+  });
   return card;
 }
 
@@ -273,6 +296,7 @@ function songRow(item, play, extra = [], options = () => menu(song(item.id)), nu
     el('small', 'duration', time(item.duration)),
     action(`Options for ${item.title}`, 'more_vert', options)
   );
+  contextActions(node, options);
   node.dataset.id = item.id;
   node.classList.toggle('current', item.id === state().id);
   if (!item.duration) node.querySelector('.duration').hidden = true;
@@ -395,7 +419,7 @@ function viewArtist(item) {
   };
   const names = item.artists?.length ? item.artists : [item.artist];
   if (names.length === 1) return open(names[0]);
-  panel('Choose artist', ...names.map(name => button(name, 'person', () => open(name))));
+  actionPanel('Choose artist', ...names.map(name => button(name, 'person', () => open(name))));
 }
 
 function isArtistPage() {
@@ -649,7 +673,7 @@ function saveDialog(list) {
 }
 async function addToPlaylist(id) {
   const {items} = await call('playlists');
-  panel(
+  actionPanel(
     'Add to playlist',
     button('New playlist', 'add', () => saveDialog({ids: [id]})),
     ...items
@@ -684,7 +708,7 @@ async function playlists(version) {
 
 // Library snapshots only contain filenames. Fetch tags for the pages containing visible IDs.
 let positions = new Map();
-async function hydrate(entries, version) {
+async function hydrate(entries, version = revision, root = content, snapshot) {
   if (player.offline) return;
   const offsets = new Set(
     entries
@@ -693,18 +717,20 @@ async function hydrate(entries, version) {
   );
   for (const offset of offsets) {
     const {items} = await call('search', {offset, limit: 200});
-    if (version !== revision) return;
+    if (player.offline || (root === content ? version !== revision :
+      snapshot !== player.snapshots.queue || !root.childElementCount)) return;
     for (const item of items) catalog.set(item.id, item);
-    for (const node of content.querySelectorAll('.song')) {
+    for (const node of root.querySelectorAll(root === content ? '.song' : '[data-id]')) {
       const item = song(node.dataset.id);
       if (!item.filename || node.dataset.loaded) continue;
       node
         .querySelector('.info')
         .replaceWith(info(item.title, [artist(item), item.album].filter(Boolean).join(' · ')));
       const duration = node.querySelector('.duration');
+      node.dataset.loaded = 'true';
+      if (!duration) continue;
       duration.textContent = time(item.duration);
       duration.hidden = !item.duration;
-      node.dataset.loaded = 'true';
     }
   }
 }
@@ -752,7 +778,7 @@ async function ordered(version) {
   if (!entries.length && !suggestions.length)
     content.append(empty(queue ? 'The queue is empty' : 'No songs in this playlist'));
   async function edit(from, to) {
-    if (queue) return to === undefined ? call('remove', from) : call('queueMove', {from, to});
+    if (queue) return to === undefined ? call('remove', from) : call('queueMove', {from, to, expected: entries});
     const latest = await call('playlist', list.id);
     if (latest.ids[from] !== entries[from]) throw new Error('Playlist changed. Try again.');
     const [item] = latest.ids.splice(from, 1);
@@ -762,6 +788,7 @@ async function ordered(version) {
   function append(id, i) {
     const extra = [];
     if (!list.query) {
+      if (queue) extra.push(grip(list, i));
       if (i) extra.push(action('Move up', 'keyboard_arrow_up', () => edit(i, i - 1)));
       if (i < entries.length - 1)
         extra.push(action('Move down', 'keyboard_arrow_down', () => edit(i, i + 1)));
@@ -806,7 +833,7 @@ function savedOptions(item) {
     await enqueue(item.id, next);
     close();
   }
-  panel(item.title, el('small', '', `${artist(item)} · ${formatSize(item.size)} on this device`),
+  actionPanel(item.title, el('small', '', `${artist(item)} · ${formatSize(item.size)} on this device`),
     button('Play next', 'queue_music', () => add(true)),
     button('Add to queue', 'queue_music', () => add(false)),
     button('Remove offline copy', 'delete', () =>
@@ -941,7 +968,7 @@ async function menu(item) {
       )
     )
   );
-  panel(
+  actionPanel(
     title,
     rating,
     ...(item.album ? [button('View album', 'album', done(() => {

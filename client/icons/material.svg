@@ -55,4 +55,5 @@
 <symbol id="play_circle" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM9.5 14.67V9.33c0-.79.88-1.27 1.54-.84l4.15 2.67a1 1 0 0 1 0 1.68l-4.15 2.67c-.66.43-1.54-.05-1.54-.84z"/></symbol>
 <symbol id="fullscreen" viewBox="0 0 24 24"><path d="M5 5h6v2H7v4H5zm8 0h6v6h-2V7h-4zM5 13h2v4h4v2H5zm12 0h2v6h-6v-2h4z"/></symbol>
 <symbol id="fullscreen_exit" viewBox="0 0 24 24"><path d="M5 9h4V5h2v6H5zm8-4h2v4h4v2h-6zM5 13h6v6H9v-4H5zm8 0h6v2h-4v4h-2z"/></symbol>
+<symbol id="drag_handle" viewBox="0 0 24 24"><path d="M20 9H4v2h16V9zm-16 6h16v-2H4v2z"/></symbol>
 </svg>

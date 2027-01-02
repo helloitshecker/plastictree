@@ -1,3 +1,4 @@
+import {playbackQueue} from './queue.js';
 import {BrowserAudio} from './audio.js';
 import {downloads} from './downloads.js';
 import {setupOffline, reconnect, useSavedControls} from './offline.js';
@@ -29,10 +30,11 @@ import {
   run,
   notify,
   panel,
+  actionPanel,
   close
 } from './ui.js';
 
-export function setupPlayer({navigate, menu, favorite, viewArtist}) {
+export function setupPlayer({navigate, menu, favorite, viewArtist, hydrate}) {
   const nowPlaying = $('#now-playing');
   const footer = $('footer');
   // State and inspected metadata can arrive in either order during a skip.
@@ -153,7 +155,7 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
   }
   function outputs(container) {
     if (player.offline) {
-      panel('Play on', el('small', '', 'Playing saved music on this device.'),
+      actionPanel('Play on', el('small', '', 'Playing saved music on this device.'),
         button('Reconnect to server', 'refresh', reconnect));
       return;
     }
@@ -192,7 +194,7 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
       picker = container;
       picker.replaceChildren(...controls);
     } else {
-      picker = panel('Play on', ...controls, button('Offline library', 'library_music', () => {
+      picker = actionPanel('Play on', ...controls, button('Offline library', 'library_music', () => {
         close();
         openLibrary();
       }));
@@ -288,9 +290,12 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
   const heart = () => action('Favorite', 'favorite_border', () => favorite(state().id));
   const like = heart(),
     bigLike = heart();
+  const upcoming = playbackQueue(nowPlaying, current, hydrate);
+  const queueButton = action('Queue', 'queue_music', () =>
+    upcoming.node.hidden ? upcoming.show() : upcoming.hide());
   const queue = action('Queue', 'queue_music', () => {
-    close();
-    navigate('Queue');
+    expand();
+    upcoming.show();
   });
   footer.append(
     row(summary, like),
@@ -311,14 +316,18 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
     live = false;
   }
   nowPlaying.addEventListener('close', stopMeters);
+  let updateLyrics;
+  document.addEventListener('visibilitychange', () => updateLyrics?.());
   function stopLyrics() {
+    updateLyrics = undefined;
     lyricRequest?.abort();
+    lyricRequest = undefined;
     cancelAnimationFrame(lyricFrame);
     nowPlaying.querySelector('.retry-sync')?.remove();
   }
   nowPlaying.addEventListener('close', stopLyrics);
   on('meters', ({samples}) => {
-    if (!live || !scope?.isConnected || nowPlaying.classList.contains('dragging')) return;
+    if (document.hidden || (!upcoming.node.hidden && !widePlayer.matches) || !live || !scope?.isConnected || nowPlaying.classList.contains('dragging')) return;
     const ctx = scope.getContext('2d');
     ctx.clearRect(0, 0, 800, 64);
     ctx.strokeStyle = getComputedStyle(scope).getPropertyValue('--primary');
@@ -374,6 +383,7 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
   function expand() {
     expanded = el('div', 'panel expanded');
     const header = row();
+    header.append(queueButton);
     if (document.fullscreenEnabled) header.append(fullscreen);
     header.append(action('Close', 'close', () => nowPlaying.close()));
     nowPlaying.replaceChildren(header, expanded, background.node);
@@ -393,14 +403,61 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
   });
   const widePlayer = matchMedia('(min-width: 960px)');
   widePlayer.addEventListener('change', () => {
-    if (nowPlaying.open) showLyrics(widePlayer.matches);
+    if (!nowPlaying.open) return;
+    upcoming.hide();
+    showLyrics(widePlayer.matches);
   });
-  const lyricToggle = action('Lyrics', 'lyrics', () => showLyrics(!lyricsVisible));
+  const lyricToggle = action('Lyrics', 'lyrics', () => {
+    if (!upcoming.node.hidden) {
+      upcoming.hide();
+      if (lyricsVisible) return;
+    }
+    showLyrics(!lyricsVisible);
+  });
+  upcoming.node.addEventListener('viewchange', () => {
+    queueButton.setAttribute('aria-pressed', !upcoming.node.hidden);
+    lyricToggle.setAttribute('aria-pressed', lyricsVisible && upcoming.node.hidden);
+    updateLyrics?.();
+    motion.sync();
+  });
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  let zoom, fade;
   function showLyrics(visible) {
+    const artwork = expanded.querySelector('.cover');
+    const thumbnail = !widePlayer.matches && visible;
+    const animate = !widePlayer.matches && visible !== lyricsVisible && !reduce.matches;
+    const before = animate && artwork.getBoundingClientRect();
+    zoom?.cancel();
+    fade?.cancel();
+    artwork.tabIndex = thumbnail ? 0 : -1;
+    if (thumbnail) {
+      artwork.setAttribute('role', 'button');
+      artwork.setAttribute('aria-label', 'Expand artwork');
+    } else {
+      artwork.removeAttribute('role');
+      artwork.removeAttribute('aria-label');
+    }
     lyricsVisible = visible;
-    lyricToggle.setAttribute('aria-pressed', visible);
+    lyricToggle.setAttribute('aria-pressed', visible && upcoming.node.hidden);
     expanded.classList.toggle('with-lyrics', visible);
     lyricBody.hidden = !visible;
+    if (animate && before.width) {
+      artwork.classList.add('swiped');
+      const after = artwork.getBoundingClientRect();
+      const dx = before.x - after.x, dy = before.y - after.y;
+      const options = {duration: 310, easing: 'cubic-bezier(.2,0,0,1)'};
+      zoom = artwork.animate([
+        {transformOrigin: '0 0', transform: 'translate(' + dx + 'px,' + dy + 'px) scale(' + before.width / after.width + ')'},
+        {transformOrigin: '0 0', transform: 'none'}
+      ], options);
+      if (!visible) {
+        const body = lyricBody;
+        body.hidden = false;
+        body.classList.add('leaving');
+        fade = body.animate({opacity: [1, 0]}, {duration: 160});
+        fade.onfinish = () => { body.hidden = true; body.classList.remove('leaving'); };
+      } else lyricBody.classList.remove('leaving');
+    } else lyricBody.classList.remove('leaving');
     if (visible) run(lyrics);
     else stopLyrics();
     motion.sync();
@@ -416,7 +473,17 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
     const artwork = cover(item.id, size);
     motion.attach(artwork);
     background.attach(artwork, item.id, size);
-    playerGestures(artwork, 'down', undefined, background.swipe);
+    playerGestures(artwork, 'down', undefined, background.swipe, upcoming);
+    function expandArt(event) {
+      if (!lyricsVisible || widePlayer.matches || event.target.closest('button')) return;
+      event.preventDefault();
+      showLyrics(false);
+      if (event.type === 'keydown') lyricToggle.focus();
+    }
+    artwork.onclick = expandArt;
+    artwork.onkeydown = event => {
+      if (event.key === 'Enter' || event.key === ' ') expandArt(event);
+    };
     lyricBody = el('section', 'lyrics');
     lyricBody.setAttribute('aria-label', 'Lyrics');
     expanded.replaceChildren(
@@ -439,8 +506,11 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
           action('Playback tools', 'timer', tools),
           action('Settings', 'settings', preferences)
         )
-      )
+      ),
+      upcoming.node
     );
+    playerGestures(expanded.querySelector('.deck'), 'lift', undefined, undefined, upcoming);
+    upcoming.layout();
     showLyrics(lyricsVisible);
     sync(state());
   }
@@ -459,12 +529,15 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
         downloads.saveLyrics(id, state().fileVersion, data).catch(() => {});
       }
       const highlight = renderLyrics(body, data, state().duration);
+      updateLyrics = undefined;
       if (!data.lines.length) return;
       const timed = wordTimed(data.lines);
       let previous = 0, lastUpdate = -Infinity;
       function update(now = performance.now()) {
+        lyricFrame = undefined;
+        if (document.hidden || !upcoming.node.hidden || !nowPlaying.open) return;
         const playing = state().playing;
-        if (!nowPlaying.classList.contains('dragging') && ((timed && playing) || now - lastUpdate >= 150)) {
+        if (!nowPlaying.classList.contains('dragging') && (!playing || timed || now - lastUpdate >= 150)) {
           const ms = playbackPosition();
           // Periodic server snapshots can trail the extrapolated clock by a
           // few frames. Don't rewind the fill for jitter, but follow seeks.
@@ -472,8 +545,12 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
           highlight(previous);
           lastUpdate = now;
         }
-        lyricFrame = requestAnimationFrame(update);
+        if (playing) lyricFrame = requestAnimationFrame(update);
       }
+      updateLyrics = () => {
+        cancelAnimationFrame(lyricFrame);
+        update();
+      };
       update();
     }
     const direct = !player.ready;
@@ -522,6 +599,7 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
     return Math.min(s.duration || 0, audio.position ?? (s.position || 0) + delta);
   }
   function progress() {
+    if (document.hidden) return;
     const s = state();
     const ms = playbackPosition();
     const end = output.here || s.offline ? audio.bufferedUntil(ms) : s.bufferedUntil;
@@ -529,7 +607,21 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
     compact.update(ms, s, buffered);
     if (nowPlaying.open) full.update(ms, s, buffered);
   }
-  setInterval(progress, 200);
+  let progressTimer;
+  function scheduleProgress() {
+    clearInterval(progressTimer);
+    if (!document.hidden && state().playing) progressTimer = setInterval(progress, 200);
+  }
+  document.addEventListener('visibilitychange', () => {
+    progress();
+    scheduleProgress();
+  });
+  let wasPlaying;
+  on('state', ({playing}) => {
+    if (playing === wasPlaying) return;
+    wasPlaying = playing;
+    scheduleProgress();
+  });
   function setIcon(b, label, symbol, pressed) {
     if (b.title !== label || b.dataset.symbol !== symbol) {
       b.title = label;
@@ -593,6 +685,7 @@ export function setupPlayer({navigate, menu, favorite, viewArtist}) {
   });
   on('state', (s) => {
     received = performance.now();
+    if (!lyricFrame && s.id === lastId) updateLyrics?.();
     if (!recovery) audio.update(s);
     footer.hidden = !s.id;
     if (s.id !== lastId) {

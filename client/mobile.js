@@ -38,16 +38,26 @@ const dragThreshold = 8;
 const passiveCapture = {capture: true, passive: true};
 let press;
 function releasePress() {
+  clearTimeout(press?.timer);
   press?.button.classList.remove('touch-pressed');
   press = undefined;
 }
 document.addEventListener('pointerdown', event => {
   releasePress();
+  held = false;
   if (!event.isPrimary || event.pointerType !== 'touch') return;
   const button = event.target.closest('button:enabled');
   if (!button) return;
   press = {button, id: event.pointerId, x: event.clientX, y: event.clientY};
   button.classList.add('touch-pressed');
+  const node = contextTarget(event);
+  if (node) press.timer = setTimeout(() => {
+    releasePress();
+    if (!node.isConnected) return;
+    held = true;
+    navigator.vibrate?.(8);
+    run(contexts.get(node));
+  }, 450);
 }, passiveCapture);
 document.addEventListener('pointermove', event => {
   if (press?.id !== event.pointerId) return;
@@ -238,8 +248,9 @@ dimmer.className = 'player-dimmer';
 function cancelSpring(motion) {
   if (!motion.slide) return;
   motion.position = motion.at(motion.slide.currentTime || 0);
+  motion.slide.onfinish = null;
   motion.slide.cancel();
-  motion.dim.cancel();
+  motion.dim?.cancel();
   motion.slide = motion.dim = null;
 }
 
@@ -254,6 +265,8 @@ function paintDrag(motion, position) {
     }
     node.style.translate = position + 'px 0';
     node.style.opacity = alpha;
+  } else if (motion.queue) {
+    node.style.translate = '0 ' + motion.position + 'px';
   } else if (motion.drag) {
     motion.drag.currentTime = motion.shade.currentTime = motion.position;
   } else {
@@ -272,10 +285,10 @@ function clearDrag(motion) {
     motion.drag?.cancel();
     motion.shade?.cancel();
     cancelSpring(motion);
-    dimmer.remove();
+    if (!motion.queue) dimmer.remove();
   }
   node.classList.remove('dragging');
-  if (!motion.horizontal) node.dispatchEvent(new Event('slideend'));
+  if (!motion.horizontal && !motion.queue) node.dispatchEvent(new Event('slideend'));
 }
 
 // Critically damped spring evaluated in elapsed seconds, independent of
@@ -304,7 +317,7 @@ function settle(motion, target, velocity, complete) {
     translate.push('0 ' + target + 'px');
     opacity.push(Math.max(0, 1 - target / motion.extent));
     motion.slide = motion.node.animate({translate}, options);
-    motion.dim = dimmer.animate({opacity}, options);
+    if (!motion.queue) motion.dim = dimmer.animate({opacity}, options);
     motion.slide.onfinish = () => {
       if (motions.get(motion.node) !== motion) return;
       clearDrag(motion);
@@ -316,7 +329,7 @@ function settle(motion, target, velocity, complete) {
   function step(now) {
     const t = Math.max(0, now - started) / 1000;
     const error = (offset + slope * t) * Math.exp(-speed * t);
-    if (reducedMotion.matches || t * speed >= 10 || (t * speed > 3 && Math.abs(error) < .5)) {
+    if (document.hidden || reducedMotion.matches || t * speed >= 10 || (t * speed > 3 && Math.abs(error) < .5)) {
       if (motion.horizontal && target !== 0) {
         // Keep the outgoing artwork offscreen until the new track arrives.
         paintDrag(motion, target);
@@ -330,11 +343,34 @@ function settle(motion, target, velocity, complete) {
   motion.frame = requestAnimationFrame(step);
 }
 
-export function playerGestures(surface, direction, verticalAction, swipe) {
+// The queue uses the dialog spring without moving the underlying player or dimmer.
+export function queueSlide(node, hide, velocity = 0) {
+  const previous = motions.get(node);
+  if (previous) {
+    cancelAnimationFrame(previous.frame);
+    cancelSpring(previous);
+  }
+  const extent = innerHeight;
+  const motion = {queue: true, node, extent, position: previous?.position ?? (hide ? 0 : extent)};
+  motions.set(node, motion);
+  paintDrag(motion, motion.position);
+  settle(motion, hide ? extent : 0, velocity, () => {
+    if (hide) node.dispatchEvent(new Event('dismiss'));
+  });
+}
+
+export function playerGestures(surface, direction, verticalAction, swipe, queue) {
   const opening = direction === 'up';
+  const dismissing = direction === 'dismiss';
+  const lifting = direction === 'lift';
   const dialog = document.querySelector('#now-playing');
   let start;
   let suppressClick = false;
+  if (dismissing) surface.addEventListener('reset-slide', () => {
+    start = undefined;
+    const motion = motions.get(surface);
+    if (motion) clearDrag(motion);
+  });
   if (opening) dialog.addEventListener('close', () => {
     const motion = motions.get(dialog);
     if (motion && !dialog.open) clearDrag(motion);
@@ -343,7 +379,10 @@ export function playerGestures(surface, direction, verticalAction, swipe) {
   surface.addEventListener('pointerdown', event => {
     if (!event.isPrimary) return;
     suppressClick = false;
-    if (event.pointerType !== 'touch' || event.target.closest('input') || !state().id) return;
+    if (event.pointerType !== 'touch' || event.target.closest('input, .motion-retry') || !state().id) return;
+    if (lifting && (!queue.mobile() || event.target.closest('button, .timeline'))) return;
+    if (dismissing && (!queue.mobile() || event.target.closest('.round') ||
+        (event.target.closest('.queue-scroll') && queue.scroll.scrollTop > 0))) return;
     start = {id: event.pointerId, x: event.clientX, y: event.clientY, track: state().id,
       time: event.timeStamp, distance: 0, velocity: 0};
   }, {passive: true});
@@ -381,9 +420,17 @@ export function playerGestures(surface, direction, verticalAction, swipe) {
       const dy = event.clientY - start.y;
       if (Math.max(dx, Math.abs(dy)) < dragThreshold) return;
       const horizontal = dx > Math.abs(dy) * 1.2;
-      if (!horizontal && (opening ? -dy : dy) < dx * 1.2 &&
-          !(motions.has(dialog) && Math.abs(dy) >= dx * 1.2)) return;
-      const node = horizontal ? (opening ? surface.querySelector('.summary') : surface) : dialog;
+      if ((horizontal && dismissing) || (lifting && (dy >= -dx * 1.2 || motions.has(dialog)))) {
+        start = undefined;
+        return;
+      }
+      const reveal = !opening && !dismissing && queue?.mobile() && dy < -dx * 1.2 && !motions.has(dialog);
+      if (!reveal && !horizontal && (opening ? -dy : dy) < dx * 1.2 &&
+          !(motions.has(dismissing ? surface : dialog) && Math.abs(dy) >= dx * 1.2)) return;
+      if (reveal) queue.show(true);
+      let node = dialog;
+      if (reveal || dismissing) node = queue.node;
+      else if (horizontal) node = opening ? surface.querySelector('.summary') : surface;
       const previous = motions.get(node);
       if (previous) {
         cancelAnimationFrame(previous.frame);
@@ -392,8 +439,8 @@ export function playerGestures(surface, direction, verticalAction, swipe) {
         cancelSpring(previous);
       }
       const extent = horizontal ? Math.max(1, node.clientWidth) : innerHeight;
-      start.origin = previous?.position ?? (!horizontal && opening ? surface.getBoundingClientRect().top : 0);
-      start.motion = {node, horizontal, extent, swipe: horizontal ? swipe : undefined, position: start.origin};
+      start.origin = previous?.position ?? (reveal ? extent : !horizontal && opening ? surface.getBoundingClientRect().top : 0);
+      start.motion = {node, queue: reveal || dismissing, horizontal, extent, swipe: horizontal ? swipe : undefined, position: start.origin};
       if (measureDrags) {
         start.motion.intervals = new Float32Array(512);
         start.motion.count = 0;
@@ -403,6 +450,11 @@ export function playerGestures(surface, direction, verticalAction, swipe) {
       suppressClick = true;
       node.style.willChange = horizontal ? 'translate, opacity' : 'translate';
       node.classList.add('dragging');
+      if (start.motion.queue) {
+        sample(event);
+        paintDrag(start.motion, start.position);
+        return;
+      }
       if (!horizontal && !dimmer.isConnected) document.body.append(dimmer);
       if (!horizontal && opening) {
         verticalAction();
@@ -440,6 +492,11 @@ export function playerGestures(surface, direction, verticalAction, swipe) {
     if (released) motion.position = horizontal ? position : Math.max(0, position);
     const distance = position - origin;
     const projected = distance + velocity * 100;
+    if (motion.queue) {
+      const commit = released && Math.abs(distance) >= 18 && projected * (dismissing ? 1 : -1) >= 55;
+      queueSlide(node, dismissing === commit, released ? velocity : 0);
+      return;
+    }
     const commit = released && Math.abs(distance) >= 18 &&
       (horizontal ? Math.abs(projected) : projected * (opening ? -1 : 1)) >= 55;
     if (!horizontal) {
@@ -480,3 +537,32 @@ export function playerGestures(surface, direction, verticalAction, swipe) {
     suppressClick = false;
   }, true);
 }
+
+// Share the Material press lifetime and movement threshold with touch menus.
+const contexts = new WeakMap();
+export function contextActions(node, open) {
+  node.classList.add('contextual');
+  contexts.set(node, open);
+}
+function contextTarget(event) {
+  const node = event.target.closest('.contextual');
+  return node && !event.target.closest('.round') ? node : null;
+}
+let held = false;
+document.addEventListener('contextmenu', event => {
+  const node = contextTarget(event);
+  if (!node) return;
+  event.preventDefault();
+  if (held || press || event.pointerType === 'touch') return;
+  run(contexts.get(node));
+});
+document.addEventListener('click', event => {
+  if (!held || !event.detail) return;
+  held = false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
+document.addEventListener('scroll', () => {
+  if (press?.timer) releasePress();
+}, passiveCapture);
+document.addEventListener('visibilitychange', releasePress);

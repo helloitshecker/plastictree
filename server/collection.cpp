@@ -150,6 +150,8 @@ QJsonObject Player::editQueue(QString cmd, QJsonValue value) {
     } else if (cmd == "queueMove") {
         int from = value.toObject()["from"].toInt(-1), to = value.toObject()["to"].toInt(-1);
         if (!valid(from) || !valid(to)) return failure("Invalid queue index");
+        const auto expected = value.toObject()["expected"];
+        if (expected.isArray() && expected.toArray() != queue) return failure("Queue changed. Try again.");
         auto item = queue.takeAt(from);
         queue.insert(to, item);
     } else if (cmd == "queueShuffle") {

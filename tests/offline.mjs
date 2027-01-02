@@ -24,7 +24,14 @@ test('saved playback supports local queue edits and one-shot sleep timers', asyn
   await call('enqueue', ['b', 'c']);
   await call('playNext', 'c');
   assert.deepEqual(queue(), ['c', 'b', 'c']);
-  await call('queueMove', {from: 1, to: 0});
+  const playback = {...state()};
+  const before = queue();
+  await call('queueMove', {from: 2, to: 1, expected: before});
+  assert.deepEqual(queue(), ['c', 'c', 'b']);
+  await assert.rejects(call('queueMove', {from: 0, to: 1, expected: before}), /Queue changed/);
+  assert.deepEqual(queue(), ['c', 'c', 'b']);
+  assert.deepEqual(state(), playback);
+  await call('queueMove', {from: 2, to: 0});
   await call('remove', 2);
   assert.deepEqual(queue(), ['b', 'c']);
   await assert.rejects(call('enqueue', 'not-saved'));

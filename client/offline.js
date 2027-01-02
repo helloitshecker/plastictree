@@ -189,6 +189,8 @@ async function command(cmd, value) {
       return publish();
     }
     case 'queueMove':
+      if (value.expected && (queue.length !== value.expected.length ||
+          queue.some((id, i) => id !== value.expected[i]))) throw new Error('Queue changed. Try again.');
       if (!queue[value.from] || !queue[value.to]) throw new Error('Queue changed. Try again.');
       edited = true;
       queue.splice(value.to, 0, queue.splice(value.from, 1)[0]);

@@ -85,6 +85,7 @@ export function button(label, symbol, fn, style = '') {
   const b = el('button', style);
   b.type = 'button';
   if (symbol) b.append(icon(symbol));
+  if (symbol === 'delete') b.classList.add('destructive');
   if (style.split(' ').includes('round')) {
     b.title = label;
     b.setAttribute('aria-label', label);
@@ -207,6 +208,11 @@ export function choice(label, values, selected, change) {
 
 export const sheet = $('#sheet');
 export const close = () => sheet.close();
+export function actionPanel(title, ...children) {
+  const body = panel(title, ...children);
+  body.classList.add('tiles');
+  return body;
+}
 export function panel(title, ...children) {
   const body = el('div', 'panel', ...children);
   sheet.replaceChildren(row(el('h2', '', title), action('Close', 'close', close)), body);

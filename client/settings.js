@@ -93,6 +93,7 @@ enjoy the music.`;
 export function openSettings({motion, outputs, tools, library}) {
   const dialog = el('dialog', 'settings-window');
   dialog.setAttribute('aria-label', 'Settings');
+  const mobile = matchMedia('(max-width: 760px)').matches;
   const dismiss = () => dialog.close();
   const sidebar = el('div', 'settings-sidebar');
   sidebar.setAttribute('role', 'navigation');
@@ -101,7 +102,7 @@ export function openSettings({motion, outputs, tools, library}) {
   title.id = 'settings-title';
   const pane = el('section', 'settings-scroll');
   pane.setAttribute('aria-labelledby', title.id);
-  const heading = el('div', 'settings-heading', title, action('Close settings', 'close', dismiss));
+  const heading = el('div', 'settings-heading', title, action(mobile ? 'Back' : 'Close settings', mobile ? 'arrow_back' : 'close', dismiss));
   dialog.append(el('div', 'settings-brand', icon('settings'), 'Settings'), heading, sidebar, pane);
   const offline = player.offline;
   const pages = [
@@ -150,10 +151,12 @@ export function openSettings({motion, outputs, tools, library}) {
   dialog.addEventListener('close', () => {
     player.removeEventListener('offline', dismiss);
     dialog.remove();
+    if (mobile && history.state?.settings) history.back();
   }, {once: true});
   player.addEventListener('offline', dismiss);
   document.body.append(dialog);
   dialog.showModal();
+  if (mobile && !history.state?.settings) history.pushState({...history.state, settings: true}, '');
   links[0].focus();
   run(show, 0);
 

@@ -119,7 +119,7 @@ export function motionArtwork(dialog, current) {
     if (!dialog.open || !target) return;
     const enabled = mode === 'on' || (mode === 'auto' && !reduceMotion.matches && !navigator.connection?.saveData);
     if (!enabled) return reset();
-    if (!state().playing || document.hidden || !target.getClientRects().length) {
+    if (!state().playing || document.hidden || target.inert || !target.getClientRects().length) {
       video?.pause();
       return;
     }
